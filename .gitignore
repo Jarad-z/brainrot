@@ -1,0 +1,14 @@
+/bin/
+brainrot-server
+brainrot-daemon
+*.exe
+*.test
+*.out
+coverage.out
+coverage.html
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+configs/*.local.yaml
+.local/
