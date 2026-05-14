@@ -4,6 +4,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
+	"github.com/zhangtema/brainrot/internal/daemonws"
 	"github.com/zhangtema/brainrot/internal/handler"
 	"github.com/zhangtema/brainrot/internal/handler/middleware"
 	"github.com/zhangtema/brainrot/internal/realtime"
@@ -20,6 +21,7 @@ type Deps struct {
 	Message     *service.Message
 	Asset       *service.Asset
 	BrowserHub  *realtime.Hub
+	DaemonHub   *daemonws.Hub
 	OnCancelRun func(runtimeID, runID uuid.UUID)
 	OnWakeup    func(runtimeID uuid.UUID)
 }
@@ -67,8 +69,10 @@ func newRouter(d Deps) *chi.Mux {
 		r.Get("/", bwsh.Serve)
 	})
 
+	dwsh := &handler.DaemonWSHandler{Hub: d.DaemonHub, Svc: d.Runtime}
 	r.Route("/api/daemon", func(r chi.Router) {
 		r.Post("/register", dh.Register)
+		r.Get("/ws", dwsh.Serve)
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequireRuntime(d.Runtime))
 			r.Post("/heartbeat", dh.Heartbeat)

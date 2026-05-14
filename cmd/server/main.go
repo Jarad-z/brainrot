@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zhangtema/brainrot/internal/blob"
+	"github.com/zhangtema/brainrot/internal/daemonws"
 	"github.com/zhangtema/brainrot/internal/events"
 	"github.com/zhangtema/brainrot/internal/realtime"
 	"github.com/zhangtema/brainrot/internal/service"
@@ -45,6 +46,8 @@ func main() {
 
 	bus := events.NewBus()
 	rtHub := realtime.NewHub()
+	dHub := daemonws.NewHub()
+	notifier := daemonws.Notifier{Hub: dHub}
 	runRealtimeListener(ctx, bus, rtHub)
 
 	q := dbgen.New(pool)
@@ -65,8 +68,10 @@ func main() {
 		Task:       tkSvc,
 		Message:    msgSvc,
 		Asset:      asSvc,
-		BrowserHub: rtHub,
-		// OnCancelRun and OnWakeup are wired to daemon WS hub in Task 4.5
+		BrowserHub:  rtHub,
+		DaemonHub:   dHub,
+		OnWakeup:    notifier.Wakeup,
+		OnCancelRun: notifier.CancelRun,
 	}
 
 	srv := &http.Server{
