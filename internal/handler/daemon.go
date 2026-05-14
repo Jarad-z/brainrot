@@ -12,8 +12,9 @@ import (
 )
 
 type DaemonHandler struct {
-	Svc *service.Runtime
-	Run *service.Run
+	Svc      *service.Runtime
+	Run      *service.Run
+	Artifact *service.Artifact
 }
 
 type registerReqD struct {
@@ -135,4 +136,28 @@ func (h *DaemonHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *DaemonHandler) UploadArtifact(w http.ResponseWriter, r *http.Request) {
+	runID, err := uuid.Parse(chi.URLParam(r, "run_id"))
+	if err != nil {
+		http.Error(w, "bad run_id", http.StatusBadRequest)
+		return
+	}
+	if err := r.ParseMultipartForm(200 << 20); err != nil {
+		http.Error(w, "form too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	file, hdr, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, "missing file", http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+	id, err := h.Artifact.UploadFromDaemon(r.Context(), runID, hdr.Filename, hdr.Header.Get("Content-Type"), file)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"artifact_id": id})
 }

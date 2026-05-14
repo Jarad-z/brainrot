@@ -21,6 +21,7 @@ type Deps struct {
 	Message     *service.Message
 	Asset       *service.Asset
 	Run         *service.Run
+	Artifact    *service.Artifact
 	BrowserHub  *realtime.Hub
 	DaemonHub   *daemonws.Hub
 	OnCancelRun func(runtimeID, runID uuid.UUID)
@@ -33,7 +34,7 @@ func newRouter(d Deps) *chi.Mux {
 
 	ah := &handler.AuthHandler{Svc: d.Auth}
 	wh := &handler.WorkspaceHandler{Svc: d.Workspace, RuntimeSvc: d.Runtime}
-	dh := &handler.DaemonHandler{Svc: d.Runtime, Run: d.Run}
+	dh := &handler.DaemonHandler{Svc: d.Runtime, Run: d.Run, Artifact: d.Artifact}
 	agh := &handler.AgentHandler{Svc: d.Agent}
 	ph := &handler.ProjectHandler{Svc: d.Project}
 	th := &handler.TaskHandler{Svc: d.Task, OnCancel: d.OnCancelRun}
@@ -80,6 +81,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Post("/claim", dh.Claim)
 			r.Post("/runs/{run_id}/messages", dh.Messages)
 			r.Post("/runs/{run_id}/complete", dh.Complete)
+			r.Post("/runs/{run_id}/artifacts", dh.UploadArtifact)
 		})
 	})
 	return r
