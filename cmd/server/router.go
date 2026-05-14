@@ -22,6 +22,7 @@ type Deps struct {
 	Asset       *service.Asset
 	Run         *service.Run
 	Artifact    *service.Artifact
+	Approval    *service.Approval
 	BrowserHub  *realtime.Hub
 	DaemonHub   *daemonws.Hub
 	OnCancelRun func(runtimeID, runID uuid.UUID)
@@ -34,7 +35,8 @@ func newRouter(d Deps) *chi.Mux {
 
 	ah := &handler.AuthHandler{Svc: d.Auth}
 	wh := &handler.WorkspaceHandler{Svc: d.Workspace, RuntimeSvc: d.Runtime}
-	dh := &handler.DaemonHandler{Svc: d.Runtime, Run: d.Run, Artifact: d.Artifact}
+	dh := &handler.DaemonHandler{Svc: d.Runtime, Run: d.Run, Artifact: d.Artifact, Approval: d.Approval}
+	aph := &handler.ApprovalHandler{Svc: d.Approval}
 	agh := &handler.AgentHandler{Svc: d.Agent}
 	ph := &handler.ProjectHandler{Svc: d.Project}
 	th := &handler.TaskHandler{Svc: d.Task, OnCancel: d.OnCancelRun}
@@ -62,6 +64,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Post("/tasks/{task_id}/cancel-run", th.CancelRun)
 			r.Post("/tasks/{task_id}/messages", mh.Append)
 			r.Post("/projects/{project_id}/assets", asth.Upload)
+			r.Post("/approvals/{approval_id}/decide", aph.Decide)
 		})
 	})
 
@@ -82,6 +85,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Post("/runs/{run_id}/messages", dh.Messages)
 			r.Post("/runs/{run_id}/complete", dh.Complete)
 			r.Post("/runs/{run_id}/artifacts", dh.UploadArtifact)
+			r.Post("/runs/{run_id}/approvals", dh.RequestApproval)
 		})
 	})
 	return r

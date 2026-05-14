@@ -60,6 +60,7 @@ func main() {
 	asSvc := service.NewAsset(pool, q, wsSvc, pjSvc, bs).WithBus(bus)
 	runSvc := service.NewRun(pool, q).WithBus(bus)
 	artSvc := service.NewArtifact(pool, q, bs).WithBus(bus)
+	apSvc := service.NewApproval(pool, q).WithBus(bus).WithNotifier(&notifier)
 
 	deps := Deps{
 		Auth:       service.NewAuth(pool, q),
@@ -72,6 +73,7 @@ func main() {
 		Asset:      asSvc,
 		Run:        runSvc,
 		Artifact:   artSvc,
+		Approval:   apSvc,
 		BrowserHub:  rtHub,
 		DaemonHub:   dHub,
 		OnWakeup:    notifier.Wakeup,

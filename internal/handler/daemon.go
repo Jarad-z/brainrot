@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -15,6 +16,7 @@ type DaemonHandler struct {
 	Svc      *service.Runtime
 	Run      *service.Run
 	Artifact *service.Artifact
+	Approval *service.Approval
 }
 
 type registerReqD struct {
@@ -160,4 +162,33 @@ func (h *DaemonHandler) UploadArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"artifact_id": id})
+}
+
+type approvalReqD struct {
+	ToolName         string         `json:"tool_name"`
+	ToolInput        map[string]any `json:"tool_input"`
+	ExpiresInSeconds int            `json:"expires_in_seconds"`
+}
+
+func (h *DaemonHandler) RequestApproval(w http.ResponseWriter, r *http.Request) {
+	runIDStr := chi.URLParam(r, "run_id")
+	var req approvalReqD
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	ttl := time.Duration(req.ExpiresInSeconds) * time.Second
+	if ttl <= 0 {
+		ttl = time.Hour
+	}
+	row, err := h.Approval.Request(r.Context(), runIDStr, req.ToolName, req.ToolInput, ttl)
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, service.ErrApprovalAlreadyPending) {
+			code = http.StatusConflict
+		}
+		http.Error(w, err.Error(), code)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"approval_id": row.ID})
 }
