@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
@@ -127,6 +130,44 @@ func (c *Client) Complete(ctx context.Context, runID uuid.UUID, req protocol.Com
 		return fmt.Errorf("complete: %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func (c *Client) UploadArtifact(ctx context.Context, runID uuid.UUID, path string) (uuid.UUID, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer f.Close()
+	body := &bytes.Buffer{}
+	mw := multipart.NewWriter(body)
+	part, err := mw.CreateFormFile("file", filepath.Base(path))
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if _, err := io.Copy(part, f); err != nil {
+		return uuid.Nil, err
+	}
+	mw.Close()
+
+	req, _ := http.NewRequestWithContext(ctx, "POST",
+		c.BaseURL+"/api/daemon/runs/"+runID.String()+"/artifacts", body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Runtime-Id", c.RuntimeID.String())
+	req.Header.Set("Authorization", "Bearer "+c.Secret)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		b, _ := io.ReadAll(resp.Body)
+		return uuid.Nil, fmt.Errorf("upload artifact: %d %s", resp.StatusCode, b)
+	}
+	var out struct {
+		ArtifactID uuid.UUID `json:"artifact_id"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return out.ArtifactID, nil
 }
 
 func (c *Client) ReportApproval(ctx context.Context, runID uuid.UUID, req protocol.ApprovalReq) (uuid.UUID, error) {

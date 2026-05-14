@@ -63,7 +63,20 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 			errStr = err.Error()
 		}
 	}
-	_ = d.Client.Complete(ctx, t.RunID, protocol.CompleteReq{Status: status, Error: errStr})
+
+	if files, scanErr := d.scanNewFiles(wd); scanErr == nil {
+		for _, p := range files {
+			if _, e := d.Client.UploadArtifact(ctx, t.RunID, p); e != nil {
+				log.Printf("upload artifact %s: %v", p, e)
+			}
+		}
+	}
+
+	sessionID := ""
+	if sg, ok := b.(interface{ SessionID() string }); ok {
+		sessionID = sg.SessionID()
+	}
+	_ = d.Client.Complete(ctx, t.RunID, protocol.CompleteReq{Status: status, Error: errStr, SessionID: sessionID})
 }
 
 // handlePermissionRequest is wired in Phase 7; placeholder for now.
