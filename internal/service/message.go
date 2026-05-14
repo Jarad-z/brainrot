@@ -1,0 +1,136 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
+)
+
+type Message struct {
+	pool *pgxpool.Pool
+	q    *dbgen.Queries
+	ws   *Workspace
+	ag   *Agent
+}
+
+func NewMessage(pool *pgxpool.Pool, q *dbgen.Queries, ws *Workspace, ag *Agent) *Message {
+	return &Message{pool: pool, q: q, ws: ws, ag: ag}
+}
+
+type EnqueuedRun struct {
+	RunID     uuid.UUID
+	AgentID   uuid.UUID
+	RuntimeID uuid.UUID
+}
+
+// AppendUser inserts a user message and, for each mentioned agent, tries to
+// enqueue a run. The DB has a partial unique index that allows at most one
+// active row (status in pending/claimed/running/awaiting_approval) per
+// task_card_id — so a second @mention while the first is still active does
+// NOT enqueue. We mark the message metadata.queued=true in that case so the
+// UI can show "queued behind active run" without polling.
+//
+// Returns the inserted message and the list of newly-enqueued runs (may be
+// empty if all mentions hit the partial-unique-index serialization).
+func (s *Message) AppendUser(ctx context.Context, caller, cardID uuid.UUID, text string, mentionedAgentIDs []string) (dbgen.Message, []EnqueuedRun, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return dbgen.Message{}, nil, err
+	}
+	defer tx.Rollback(ctx)
+	qtx := s.q.WithTx(tx)
+
+	card, err := qtx.GetTaskCard(ctx, cardID)
+	if err != nil {
+		return dbgen.Message{}, nil, err
+	}
+	proj, err := qtx.GetProject(ctx, card.ProjectID)
+	if err != nil {
+		return dbgen.Message{}, nil, err
+	}
+	if err := s.ws.requireRole(ctx, proj.WorkspaceID, caller, RoleOwner, RoleEditor); err != nil {
+		return dbgen.Message{}, nil, err
+	}
+
+	contentJSON, _ := json.Marshal(map[string]any{"text": text})
+	metaJSON, _ := json.Marshal(map[string]any{})
+	callerCopy := caller
+	msg, err := qtx.InsertUserMessage(ctx, dbgen.InsertUserMessageParams{
+		TaskCardID:   cardID,
+		AuthorUserID: &callerCopy,
+		Content:      contentJSON,
+		Metadata:     metaJSON,
+	})
+	if err != nil {
+		return dbgen.Message{}, nil, err
+	}
+
+	var runs []EnqueuedRun
+	queuedBehindActive := false
+	msgIDCopy := msg.ID
+	for _, raw := range mentionedAgentIDs {
+		agID, err := uuid.Parse(raw)
+		if err != nil {
+			continue
+		}
+		ag, err := qtx.GetAgent(ctx, agID)
+		if err != nil {
+			continue
+		}
+		if ag.WorkspaceID != proj.WorkspaceID {
+			continue
+		}
+		snap, _ := json.Marshal(ag)
+		row, err := qtx.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
+			WorkspaceID:      proj.WorkspaceID,
+			TaskCardID:       cardID,
+			AgentID:          agID,
+			RuntimeID:        ag.RuntimeID,
+			TriggerMessageID: &msgIDCopy,
+			AgentSnapshot:    snap,
+			SessionID:        resumeSession(ctx, qtx, cardID, agID),
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				queuedBehindActive = true
+				continue
+			}
+			return dbgen.Message{}, nil, err
+		}
+		runs = append(runs, EnqueuedRun{RunID: row.ID, AgentID: agID, RuntimeID: ag.RuntimeID})
+	}
+
+	if queuedBehindActive {
+		if err := qtx.MarkMessageQueued(ctx, msg.ID); err != nil {
+			return dbgen.Message{}, nil, err
+		}
+		// reflect queued=true in returned struct so caller doesn't need a re-select
+		msg.Metadata, _ = json.Marshal(map[string]any{"queued": true})
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return dbgen.Message{}, nil, err
+	}
+	return msg, runs, nil
+}
+
+// resumeSession finds the most recent completed run's session_id for the
+// same (card, agent) so the next run can resume the agent's chain-of-thought.
+func resumeSession(ctx context.Context, q *dbgen.Queries, cardID, agentID uuid.UUID) pgtype.Text {
+	rows, err := q.ListRunsByCard(ctx, cardID)
+	if err != nil {
+		return pgtype.Text{}
+	}
+	for _, r := range rows {
+		if r.AgentID == agentID && r.Status == "done" && r.SessionID.Valid && r.SessionID.String != "" {
+			return r.SessionID
+		}
+	}
+	return pgtype.Text{}
+}
