@@ -51,6 +51,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	go d.heartbeatLoop(ctx)
 	go d.pollLoop(ctx)
 	go d.wakeupLoop(ctx)
+	go d.gcLoop(ctx)
 	<-ctx.Done()
 	log.Printf("daemon: shutting down")
 	return nil
