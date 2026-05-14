@@ -1,0 +1,9 @@
+server_url: http://localhost:8080
+runtime_id: ""
+runtime_secret: ""
+capacity: 4
+workdir_root: ~/.brainrot/workspaces
+poll_interval: 3s
+heartbeat_interval: 15s
+workdir_retention: 168h
+log_level: info
