@@ -1,0 +1,3 @@
+DROP TABLE IF EXISTS agent;
+DROP TABLE IF EXISTS install_token;
+DROP TABLE IF EXISTS agent_runtime;
