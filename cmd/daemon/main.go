@@ -11,6 +11,7 @@ import (
 
 	"github.com/zhangtema/brainrot/internal/daemon"
 	"github.com/zhangtema/brainrot/internal/daemon/backend"
+	claudebackend "github.com/zhangtema/brainrot/internal/daemon/backend/claude"
 	"github.com/zhangtema/brainrot/internal/daemon/backend/fake"
 )
 
@@ -42,11 +43,19 @@ func main() {
 		log.Fatalf("config: %v (run with --register to set up)", err)
 	}
 
+	realClaude, claudeErr := claudebackend.New()
+	useFake := claudeErr != nil
+	if useFake {
+		log.Printf("claude CLI not found; using fake backend (set CLAUDE on PATH for real)")
+	}
 	factory := func(bt backend.Task) backend.Backend {
-		return fake.New([]backend.Event{
-			{Type: "system", Payload: []byte(`{"session_id":"placeholder"}`)},
-			{Type: "assistant_text", Payload: []byte(`{"text":"hello from fake backend"}`)},
-		})
+		if useFake {
+			return fake.New([]backend.Event{
+				{Type: "system", Payload: []byte(`{"session_id":"fake_sess"}`)},
+				{Type: "assistant_text", Payload: []byte(`{"text":"(fake) ok"}`)},
+			})
+		}
+		return realClaude
 	}
 
 	d, err := daemon.New(cfg, factory)
