@@ -107,6 +107,26 @@ func (c *Client) Claim(ctx context.Context, max int32) ([]protocol.ClaimedTask, 
 	return out.Tasks, nil
 }
 
+func (c *Client) ReportMessageWithRetry(ctx context.Context, runID uuid.UUID, mr protocol.MessageReport) error {
+	delays := []time.Duration{0, time.Second, 2 * time.Second, 4 * time.Second}
+	var lastErr error
+	for _, d := range delays {
+		if d > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(d):
+			}
+		}
+		err := c.ReportMessage(ctx, runID, mr)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+	}
+	return lastErr
+}
+
 func (c *Client) ReportMessage(ctx context.Context, runID uuid.UUID, mr protocol.MessageReport) error {
 	resp, err := c.do(ctx, "POST", "/api/daemon/runs/"+runID.String()+"/messages", mr)
 	if err != nil {
