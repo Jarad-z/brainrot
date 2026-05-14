@@ -58,6 +58,7 @@ func main() {
 	tkSvc := service.NewTask(pool, q, wsSvc, pjSvc).WithBus(bus)
 	msgSvc := service.NewMessage(pool, q, wsSvc, agSvc).WithBus(bus)
 	asSvc := service.NewAsset(pool, q, wsSvc, pjSvc, bs).WithBus(bus)
+	runSvc := service.NewRun(pool, q).WithBus(bus)
 
 	deps := Deps{
 		Auth:       service.NewAuth(pool, q),
@@ -68,6 +69,7 @@ func main() {
 		Task:       tkSvc,
 		Message:    msgSvc,
 		Asset:      asSvc,
+		Run:        runSvc,
 		BrowserHub:  rtHub,
 		DaemonHub:   dHub,
 		OnWakeup:    notifier.Wakeup,

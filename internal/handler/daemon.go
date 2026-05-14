@@ -5,12 +5,16 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/zhangtema/brainrot/internal/handler/middleware"
 	"github.com/zhangtema/brainrot/internal/service"
 )
 
-type DaemonHandler struct{ Svc *service.Runtime }
+type DaemonHandler struct {
+	Svc *service.Runtime
+	Run *service.Run
+}
 
 type registerReqD struct {
 	InstallToken string `json:"install_token"`
@@ -78,4 +82,57 @@ func (h *DaemonHandler) Claim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+}
+
+type messageReq struct {
+	Seq     int32          `json:"seq"`
+	Role    string         `json:"role"`
+	Content map[string]any `json:"content"`
+}
+
+func (h *DaemonHandler) Messages(w http.ResponseWriter, r *http.Request) {
+	runID, err := uuid.Parse(chi.URLParam(r, "run_id"))
+	if err != nil {
+		http.Error(w, "bad run_id", http.StatusBadRequest)
+		return
+	}
+	var req messageReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if req.Role != "agent" {
+		http.Error(w, "only agent role accepted from daemon", http.StatusBadRequest)
+		return
+	}
+	mid, err := h.Run.AppendAgentMessage(r.Context(), runID, req.Seq, req.Content)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"message_id": mid})
+}
+
+type completeReqD struct {
+	Status    string `json:"status"`
+	Error     string `json:"error"`
+	SessionID string `json:"session_id"`
+}
+
+func (h *DaemonHandler) Complete(w http.ResponseWriter, r *http.Request) {
+	runID, err := uuid.Parse(chi.URLParam(r, "run_id"))
+	if err != nil {
+		http.Error(w, "bad run_id", http.StatusBadRequest)
+		return
+	}
+	var req completeReqD
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if err := h.Run.Complete(r.Context(), runID, req.Status, req.Error, req.SessionID); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
