@@ -186,14 +186,14 @@ const updateRuntimeHeartbeat = `-- name: UpdateRuntimeHeartbeat :exec
 UPDATE agent_runtime
 SET online = $2,
     last_heartbeat = now(),
-    capacity = COALESCE($3, capacity)
+    capacity = COALESCE($3::int, capacity)
 WHERE id = $1 AND revoked = false
 `
 
 type UpdateRuntimeHeartbeatParams struct {
-	ID       uuid.UUID `json:"id"`
-	Online   bool      `json:"online"`
-	Capacity int32     `json:"capacity"`
+	ID       uuid.UUID   `json:"id"`
+	Online   bool        `json:"online"`
+	Capacity pgtype.Int4 `json:"capacity"`
 }
 
 func (q *Queries) UpdateRuntimeHeartbeat(ctx context.Context, arg UpdateRuntimeHeartbeatParams) error {

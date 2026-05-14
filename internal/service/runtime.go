@@ -1,0 +1,153 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/zhangtema/brainrot/internal/auth"
+	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
+)
+
+var (
+	ErrInstallTokenInvalid = errors.New("runtime: install token invalid or used")
+	ErrRuntimeRevoked      = errors.New("runtime: revoked")
+	ErrRuntimeUnknown      = errors.New("runtime: unknown")
+)
+
+type Runtime struct {
+	pool *pgxpool.Pool
+	q    *dbgen.Queries
+}
+
+func NewRuntime(pool *pgxpool.Pool, q *dbgen.Queries) *Runtime {
+	return &Runtime{pool: pool, q: q}
+}
+
+// IssueInstallToken creates a single-use install token, returning the
+// plaintext token and its absolute expiry. The token must be transmitted
+// to the daemon out-of-band; only its hash is stored.
+func (s *Runtime) IssueInstallToken(ctx context.Context, wsID, caller uuid.UUID, ttl time.Duration) (string, time.Time, error) {
+	if ttl <= 0 || ttl > 24*time.Hour {
+		return "", time.Time{}, ErrInvalidArg
+	}
+	tok, err := auth.GenerateInstallToken()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	exp := time.Now().Add(ttl)
+	if err := s.q.CreateInstallToken(ctx, dbgen.CreateInstallTokenParams{
+		TokenHash:   auth.HashInstallToken(tok),
+		WorkspaceID: wsID,
+		CreatedBy:   caller,
+		ExpiresAt:   exp,
+	}); err != nil {
+		return "", time.Time{}, err
+	}
+	return tok, exp, nil
+}
+
+// Register consumes the install token and creates a runtime row.
+// Returns the runtime + the plaintext secret. The secret is bcrypt-hashed
+// before storage and is never retrievable again.
+func (s *Runtime) Register(ctx context.Context, installToken, host, osName, arch, name string) (dbgen.AgentRuntime, string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return dbgen.AgentRuntime{}, "", err
+	}
+	defer tx.Rollback(ctx)
+	qtx := s.q.WithTx(tx)
+
+	wsID, err := qtx.ConsumeInstallToken(ctx, dbgen.ConsumeInstallTokenParams{
+		TokenHash:         auth.HashInstallToken(installToken),
+		ConsumedRuntimeID: nil,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dbgen.AgentRuntime{}, "", ErrInstallTokenInvalid
+		}
+		return dbgen.AgentRuntime{}, "", err
+	}
+
+	secret, err := auth.GenerateRuntimeSecret()
+	if err != nil {
+		return dbgen.AgentRuntime{}, "", err
+	}
+	hash, err := auth.HashRuntimeSecret(secret)
+	if err != nil {
+		return dbgen.AgentRuntime{}, "", err
+	}
+	r, err := qtx.CreateRuntime(ctx, dbgen.CreateRuntimeParams{
+		WorkspaceID: wsID,
+		Name:        name,
+		Host:        textOrNull(host),
+		Os:          textOrNull(osName),
+		Arch:        textOrNull(arch),
+		SecretHash:  hash,
+		Capacity:    4,
+	})
+	if err != nil {
+		return dbgen.AgentRuntime{}, "", err
+	}
+	return r, secret, tx.Commit(ctx)
+}
+
+func (s *Runtime) Get(ctx context.Context, id uuid.UUID) (dbgen.AgentRuntime, error) {
+	r, err := s.q.GetRuntime(ctx, id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dbgen.AgentRuntime{}, ErrRuntimeUnknown
+		}
+		return dbgen.AgentRuntime{}, err
+	}
+	return r, nil
+}
+
+func (s *Runtime) VerifySecret(ctx context.Context, runtimeID uuid.UUID, secret string) error {
+	row, err := s.q.GetRuntimeWithSecret(ctx, runtimeID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrRuntimeUnknown
+		}
+		return err
+	}
+	if row.Revoked {
+		return ErrRuntimeRevoked
+	}
+	if err := auth.VerifyRuntimeSecret(row.SecretHash, secret); err != nil {
+		return ErrRuntimeUnknown
+	}
+	return nil
+}
+
+// Heartbeat updates online + last_heartbeat. If capacity is non-nil, it's
+// also updated; otherwise the existing value is preserved via COALESCE.
+func (s *Runtime) Heartbeat(ctx context.Context, runtimeID uuid.UUID, online bool, capacity *int32) error {
+	cap := pgtype.Int4{}
+	if capacity != nil {
+		cap = pgtype.Int4{Int32: *capacity, Valid: true}
+	}
+	return s.q.UpdateRuntimeHeartbeat(ctx, dbgen.UpdateRuntimeHeartbeatParams{
+		ID:       runtimeID,
+		Online:   online,
+		Capacity: cap,
+	})
+}
+
+// Revoke marks a runtime as revoked. The handler must verify caller is workspace owner.
+func (s *Runtime) Revoke(ctx context.Context, runtimeID, caller, wsID uuid.UUID) error {
+	return s.q.RevokeRuntime(ctx, runtimeID)
+}
+
+// textOrNull converts an empty string to a NULL pgtype.Text. Empty host/os/arch
+// are stored as SQL NULL (not "") so distinct() and joins behave intuitively.
+func textOrNull(s string) pgtype.Text {
+	if s == "" {
+		return pgtype.Text{}
+	}
+	return pgtype.Text{String: s, Valid: true}
+}

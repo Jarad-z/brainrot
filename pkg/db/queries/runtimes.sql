@@ -17,7 +17,7 @@ ORDER BY created_at DESC;
 UPDATE agent_runtime
 SET online = $2,
     last_heartbeat = now(),
-    capacity = COALESCE($3, capacity)
+    capacity = COALESCE(sqlc.narg('capacity')::int, capacity)
 WHERE id = $1 AND revoked = false;
 
 -- name: RevokeRuntime :exec
