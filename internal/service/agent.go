@@ -1,0 +1,115 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
+)
+
+type AgentInput struct {
+	WorkspaceID  uuid.UUID
+	RuntimeID    uuid.UUID
+	Handle       string
+	Name         string
+	AvatarURL    string
+	Description  string
+	Instructions string
+	Model        string
+	CustomEnv    map[string]string
+	CustomArgs   []string
+	MCPConfig    map[string]any
+}
+
+type Agent struct {
+	pool *pgxpool.Pool
+	q    *dbgen.Queries
+	ws   *Workspace
+}
+
+func NewAgent(pool *pgxpool.Pool, q *dbgen.Queries, ws *Workspace) *Agent {
+	return &Agent{pool: pool, q: q, ws: ws}
+}
+
+func (a *Agent) Create(ctx context.Context, caller uuid.UUID, in AgentInput) (dbgen.Agent, error) {
+	if err := a.ws.requireRole(ctx, in.WorkspaceID, caller, RoleOwner, RoleEditor); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := validateHandle(in.Handle); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := validateAgentArgs(in.CustomArgs); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := validateAgentEnv(in.CustomEnv); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if in.CustomEnv == nil {
+		in.CustomEnv = map[string]string{}
+	}
+	if in.CustomArgs == nil {
+		in.CustomArgs = []string{}
+	}
+	if in.MCPConfig == nil {
+		in.MCPConfig = map[string]any{}
+	}
+	envJSON, err := json.Marshal(in.CustomEnv)
+	if err != nil {
+		return dbgen.Agent{}, err
+	}
+	argsJSON, err := json.Marshal(in.CustomArgs)
+	if err != nil {
+		return dbgen.Agent{}, err
+	}
+	mcpJSON, err := json.Marshal(in.MCPConfig)
+	if err != nil {
+		return dbgen.Agent{}, err
+	}
+
+	row, err := a.q.CreateAgent(ctx, dbgen.CreateAgentParams{
+		WorkspaceID:  in.WorkspaceID,
+		RuntimeID:    in.RuntimeID,
+		Handle:       in.Handle,
+		Name:         in.Name,
+		AvatarUrl:    textOrNull(in.AvatarURL),
+		Description:  in.Description,
+		Instructions: in.Instructions,
+		Model:        textOrNull(in.Model),
+		CustomEnv:    envJSON,
+		CustomArgs:   argsJSON,
+		McpConfig:    mcpJSON,
+	})
+	if err != nil {
+		if isUniqueViolation(err) {
+			return dbgen.Agent{}, errors.New("agent: handle already taken in this workspace")
+		}
+		return dbgen.Agent{}, err
+	}
+	return row, nil
+}
+
+func (a *Agent) Get(ctx context.Context, agentID uuid.UUID) (dbgen.Agent, error) {
+	return a.q.GetAgent(ctx, agentID)
+}
+
+func (a *Agent) ListByWorkspace(ctx context.Context, wsID uuid.UUID) ([]dbgen.Agent, error) {
+	return a.q.ListAgentsByWorkspace(ctx, wsID)
+}
+
+func (a *Agent) Archive(ctx context.Context, agentID, caller uuid.UUID) error {
+	row, err := a.q.GetAgent(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	if err := a.ws.requireRole(ctx, row.WorkspaceID, caller, RoleOwner, RoleEditor); err != nil {
+		return err
+	}
+	return a.q.ArchiveAgent(ctx, agentID)
+}
+
+// _ keeps pgtype imported even if unused after refactors.
+var _ = pgtype.Text{}
