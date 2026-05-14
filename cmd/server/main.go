@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/zhangtema/brainrot/internal/blob"
 	"github.com/zhangtema/brainrot/internal/service"
 	"github.com/zhangtema/brainrot/pkg/db"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
@@ -29,13 +31,36 @@ func main() {
 	}
 	defer pool.Close()
 
+	blobDir := os.Getenv("BLOB_DIR")
+	if blobDir == "" {
+		home, _ := os.UserHomeDir()
+		blobDir = filepath.Join(home, ".brainrot", "blobs")
+	}
+	bs, err := blob.NewLocalFS(blobDir)
+	if err != nil {
+		log.Fatalf("blob: %v", err)
+	}
+
 	q := dbgen.New(pool)
 	wsSvc := service.NewWorkspace(pool, q)
+	rtSvc := service.NewRuntime(pool, q)
+	agSvc := service.NewAgent(pool, q, wsSvc)
+	pjSvc := service.NewProject(pool, q, wsSvc)
+	tkSvc := service.NewTask(pool, q, wsSvc, pjSvc)
+	msgSvc := service.NewMessage(pool, q, wsSvc, agSvc)
+	asSvc := service.NewAsset(pool, q, wsSvc, pjSvc, bs)
+
 	deps := Deps{
 		Auth:      service.NewAuth(pool, q),
 		Workspace: wsSvc,
-		Runtime:   service.NewRuntime(pool, q),
-		Agent:     service.NewAgent(pool, q, wsSvc),
+		Runtime:   rtSvc,
+		Agent:     agSvc,
+		Project:   pjSvc,
+		Task:      tkSvc,
+		Message:   msgSvc,
+		Asset:     asSvc,
+		// OnCancelRun and OnWakeup are wired to daemon WS hub in Phase 4;
+		// for Phase 3 they are no-ops, runs simply queue and stay pending.
 	}
 
 	srv := &http.Server{

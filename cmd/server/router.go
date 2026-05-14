@@ -3,16 +3,23 @@ package main
 import (
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
 	"github.com/zhangtema/brainrot/internal/handler"
 	"github.com/zhangtema/brainrot/internal/handler/middleware"
 	"github.com/zhangtema/brainrot/internal/service"
 )
 
 type Deps struct {
-	Auth      *service.Auth
-	Workspace *service.Workspace
-	Runtime   *service.Runtime
-	Agent     *service.Agent
+	Auth        *service.Auth
+	Workspace   *service.Workspace
+	Runtime     *service.Runtime
+	Agent       *service.Agent
+	Project     *service.Project
+	Task        *service.Task
+	Message     *service.Message
+	Asset       *service.Asset
+	OnCancelRun func(runtimeID, runID uuid.UUID)
+	OnWakeup    func(runtimeID uuid.UUID)
 }
 
 func newRouter(d Deps) *chi.Mux {
@@ -23,6 +30,10 @@ func newRouter(d Deps) *chi.Mux {
 	wh := &handler.WorkspaceHandler{Svc: d.Workspace, RuntimeSvc: d.Runtime}
 	dh := &handler.DaemonHandler{Svc: d.Runtime}
 	agh := &handler.AgentHandler{Svc: d.Agent}
+	ph := &handler.ProjectHandler{Svc: d.Project}
+	th := &handler.TaskHandler{Svc: d.Task, OnCancel: d.OnCancelRun}
+	mh := &handler.MessageHandler{Svc: d.Message, OnWakeup: d.OnWakeup}
+	asth := &handler.AssetHandler{Svc: d.Asset}
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Post("/auth/register", ah.Register)
@@ -36,6 +47,15 @@ func newRouter(d Deps) *chi.Mux {
 			r.Post("/workspaces/{ws_id}/members", wh.AddMember)
 			r.Post("/workspaces/{ws_id}/install-tokens", wh.IssueInstallToken)
 			r.Post("/workspaces/{ws_id}/agents", agh.Create)
+			r.Post("/workspaces/{ws_id}/projects", ph.Create)
+			r.Get("/workspaces/{ws_id}/projects", ph.List)
+			r.Get("/projects/{project_id}", ph.Get)
+			r.Post("/projects/{project_id}/tasks", th.Create)
+			r.Get("/projects/{project_id}/tasks", th.List)
+			r.Patch("/tasks/{task_id}", th.Patch)
+			r.Post("/tasks/{task_id}/cancel-run", th.CancelRun)
+			r.Post("/tasks/{task_id}/messages", mh.Append)
+			r.Post("/projects/{project_id}/assets", asth.Upload)
 		})
 	})
 

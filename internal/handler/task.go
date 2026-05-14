@@ -1,0 +1,84 @@
+package handler
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/zhangtema/brainrot/internal/handler/middleware"
+	"github.com/zhangtema/brainrot/internal/service"
+)
+
+type TaskHandler struct {
+	Svc      *service.Task
+	OnCancel func(runtimeID, runID uuid.UUID)
+}
+
+type createTaskReq struct {
+	Title     string  `json:"title"`
+	Summary   string  `json:"summary"`
+	SortOrder float64 `json:"sort_order"`
+}
+
+func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
+	pid, _ := uuid.Parse(chi.URLParam(r, "project_id"))
+	var req createTaskReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	caller := middleware.MustUserID(r.Context())
+	tc, err := h.Svc.Create(r.Context(), caller, pid, req.Title, req.Summary, req.SortOrder)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusCreated, tc)
+}
+
+func (h *TaskHandler) List(w http.ResponseWriter, r *http.Request) {
+	pid, _ := uuid.Parse(chi.URLParam(r, "project_id"))
+	caller := middleware.MustUserID(r.Context())
+	rows, err := h.Svc.List(r.Context(), caller, pid)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	writeJSON(w, http.StatusOK, rows)
+}
+
+type patchTaskReq struct {
+	Status *string `json:"status,omitempty"`
+}
+
+func (h *TaskHandler) Patch(w http.ResponseWriter, r *http.Request) {
+	id, _ := uuid.Parse(chi.URLParam(r, "task_id"))
+	var req patchTaskReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	caller := middleware.MustUserID(r.Context())
+	if req.Status != nil {
+		if err := h.Svc.SetStatus(r.Context(), caller, id, *req.Status); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *TaskHandler) CancelRun(w http.ResponseWriter, r *http.Request) {
+	id, _ := uuid.Parse(chi.URLParam(r, "task_id"))
+	caller := middleware.MustUserID(r.Context())
+	runID, runtimeID, err := h.Svc.CancelActiveRun(r.Context(), caller, id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if h.OnCancel != nil && runID != uuid.Nil {
+		h.OnCancel(runtimeID, runID)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
