@@ -20,6 +20,9 @@ func (d *Daemon) pollLoop(ctx context.Context) {
 }
 
 func (d *Daemon) tryClaim(ctx context.Context) {
+	if !hasEnoughDiskSpace(d.Cfg.WorkdirRoot) {
+		return
+	}
 	select {
 	case d.sem <- struct{}{}:
 	default:

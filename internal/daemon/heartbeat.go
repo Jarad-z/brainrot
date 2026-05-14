@@ -15,7 +15,11 @@ func (d *Daemon) heartbeatLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			cap := d.Cfg.Capacity
-			if err := d.Client.Heartbeat(ctx, true, d.activeCount(), &cap, ""); err != nil {
+			reason := ""
+			if !hasEnoughDiskSpace(d.Cfg.WorkdirRoot) {
+				reason = "disk_full"
+			}
+			if err := d.Client.Heartbeat(ctx, reason == "", d.activeCount(), &cap, reason); err != nil {
 				log.Printf("heartbeat: %v", err)
 			}
 		}
