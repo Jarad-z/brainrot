@@ -20,3 +20,16 @@ SELECT * FROM message WHERE task_card_id = $1 ORDER BY created_at;
 UPDATE message
    SET metadata = jsonb_set(metadata, '{queued}', 'true')
  WHERE id = $1;
+
+-- name: NextQueuedMessage :one
+SELECT * FROM message
+WHERE task_card_id = $1
+  AND role = 'user'
+  AND (metadata->>'queued')::boolean = true
+ORDER BY created_at
+LIMIT 1;
+
+-- name: ClearMessageQueued :exec
+UPDATE message
+   SET metadata = metadata - 'queued'
+ WHERE id = $1;

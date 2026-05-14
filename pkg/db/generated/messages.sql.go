@@ -12,6 +12,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearMessageQueued = `-- name: ClearMessageQueued :exec
+UPDATE message
+   SET metadata = metadata - 'queued'
+ WHERE id = $1
+`
+
+func (q *Queries) ClearMessageQueued(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearMessageQueued, id)
+	return err
+}
+
 const insertAgentMessage = `-- name: InsertAgentMessage :one
 INSERT INTO message (task_card_id, role, author_agent_id, content, task_run_id, seq)
 VALUES ($1, 'agent', $2, $3, $4, $5)
@@ -159,4 +170,31 @@ UPDATE message
 func (q *Queries) MarkMessageQueued(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, markMessageQueued, id)
 	return err
+}
+
+const nextQueuedMessage = `-- name: NextQueuedMessage :one
+SELECT id, task_card_id, role, author_user_id, author_agent_id, content, task_run_id, seq, metadata, created_at FROM message
+WHERE task_card_id = $1
+  AND role = 'user'
+  AND (metadata->>'queued')::boolean = true
+ORDER BY created_at
+LIMIT 1
+`
+
+func (q *Queries) NextQueuedMessage(ctx context.Context, taskCardID uuid.UUID) (Message, error) {
+	row := q.db.QueryRow(ctx, nextQueuedMessage, taskCardID)
+	var i Message
+	err := row.Scan(
+		&i.ID,
+		&i.TaskCardID,
+		&i.Role,
+		&i.AuthorUserID,
+		&i.AuthorAgentID,
+		&i.Content,
+		&i.TaskRunID,
+		&i.Seq,
+		&i.Metadata,
+		&i.CreatedAt,
+	)
+	return i, err
 }

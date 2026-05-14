@@ -88,5 +88,28 @@ func (s *Run) Complete(ctx context.Context, runID uuid.UUID, status, errStr, ses
 			Payload: map[string]any{"run_id": runID, "status": status, "error": errStr},
 		})
 	}
+	if status == "done" {
+		s.promoteQueued(ctx, run)
+	}
 	return nil
+}
+
+func (s *Run) promoteQueued(ctx context.Context, run dbgen.AgentTaskQueue) {
+	msg, err := s.q.NextQueuedMessage(ctx, run.TaskCardID)
+	if err != nil {
+		return
+	}
+	triggerID := msg.ID
+	_, err = s.q.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
+		WorkspaceID:      run.WorkspaceID,
+		TaskCardID:       run.TaskCardID,
+		AgentID:          run.AgentID,
+		RuntimeID:        run.RuntimeID,
+		TriggerMessageID: &triggerID,
+		AgentSnapshot:    run.AgentSnapshot,
+		SessionID:        run.SessionID,
+	})
+	if err == nil {
+		_ = s.q.ClearMessageQueued(ctx, msg.ID)
+	}
 }

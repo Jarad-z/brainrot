@@ -16,6 +16,7 @@ type Querier interface {
 	ArchiveProject(ctx context.Context, id uuid.UUID) error
 	CancelActiveRunForCard(ctx context.Context, taskCardID uuid.UUID) (CancelActiveRunForCardRow, error)
 	ClaimPendingTasks(ctx context.Context, arg ClaimPendingTasksParams) ([]AgentTaskQueue, error)
+	ClearMessageQueued(ctx context.Context, id uuid.UUID) error
 	ConsumeInstallToken(ctx context.Context, arg ConsumeInstallTokenParams) (uuid.UUID, error)
 	CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error)
 	CreateApproval(ctx context.Context, arg CreateApprovalParams) (ApprovalRequest, error)
@@ -67,6 +68,7 @@ type Querier interface {
 	ListWorkspacesForUser(ctx context.Context, userID uuid.UUID) ([]Workspace, error)
 	MarkMessageQueued(ctx context.Context, id uuid.UUID) error
 	MarkRuntimesStale(ctx context.Context) ([]MarkRuntimesStaleRow, error)
+	NextQueuedMessage(ctx context.Context, taskCardID uuid.UUID) (Message, error)
 	RevokeRuntime(ctx context.Context, id uuid.UUID) error
 	SetArtifactExcluded(ctx context.Context, arg SetArtifactExcludedParams) error
 	SetRunAwaitingApproval(ctx context.Context, id uuid.UUID) error
