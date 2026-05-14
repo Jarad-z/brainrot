@@ -1,0 +1,56 @@
+-- name: EnqueueTask :one
+INSERT INTO agent_task_queue
+  (workspace_id, task_card_id, agent_id, runtime_id, trigger_message_id, agent_snapshot, session_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7)
+ON CONFLICT DO NOTHING
+RETURNING *;
+
+-- name: ClaimPendingTasks :many
+WITH picked AS (
+  SELECT atq.id FROM agent_task_queue atq
+   WHERE atq.runtime_id = $1 AND atq.status = 'pending'
+   ORDER BY atq.created_at
+   LIMIT $2
+   FOR UPDATE SKIP LOCKED
+)
+UPDATE agent_task_queue q
+   SET status = 'claimed', claimed_at = now()
+  FROM picked
+ WHERE q.id = picked.id
+RETURNING q.*;
+
+-- name: SetRunRunning :exec
+UPDATE agent_task_queue SET status = 'running', started_at = now() WHERE id = $1;
+
+-- name: SetRunAwaitingApproval :exec
+UPDATE agent_task_queue SET status = 'awaiting_approval' WHERE id = $1;
+
+-- name: SetRunRunningFromApproval :exec
+UPDATE agent_task_queue SET status = 'running' WHERE id = $1 AND status = 'awaiting_approval';
+
+-- name: FinishRun :exec
+UPDATE agent_task_queue
+   SET status = $2, error = $3, finished_at = now(), session_id = COALESCE(sqlc.narg('session_id')::text, session_id)
+ WHERE id = $1;
+
+-- name: CancelActiveRunForCard :one
+UPDATE agent_task_queue
+   SET status = 'canceled', finished_at = now()
+ WHERE task_card_id = $1
+   AND status IN ('pending','claimed','running','awaiting_approval')
+RETURNING id, runtime_id;
+
+-- name: GetRun :one
+SELECT * FROM agent_task_queue WHERE id = $1;
+
+-- name: ListRunsByCard :many
+SELECT * FROM agent_task_queue WHERE task_card_id = $1 ORDER BY created_at DESC;
+
+-- name: SweepStaleRuns :many
+UPDATE agent_task_queue q
+   SET status = 'failed', error = 'runtime_offline', finished_at = now()
+  FROM agent_runtime r
+ WHERE q.runtime_id = r.id
+   AND r.online = false
+   AND q.status IN ('claimed','running','awaiting_approval')
+RETURNING q.id, q.task_card_id, q.workspace_id;

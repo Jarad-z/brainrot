@@ -1,0 +1,35 @@
+-- name: CreateTaskCard :one
+INSERT INTO task_card (project_id, title, summary, sort_order, created_by)
+VALUES ($1, $2, $3, $4, $5) RETURNING *;
+
+-- name: GetTaskCard :one
+SELECT * FROM task_card WHERE id = $1;
+
+-- name: ListTaskCardsByProject :many
+SELECT t.*,
+       EXISTS (
+         SELECT 1 FROM agent_task_queue q
+         WHERE q.task_card_id = t.id
+           AND q.status IN ('pending','claimed','running','awaiting_approval')
+       ) AS busy
+FROM task_card t
+WHERE t.project_id = $1
+ORDER BY t.sort_order, t.created_at;
+
+-- name: UpdateTaskCardStatus :exec
+UPDATE task_card
+   SET status = $2,
+       done_at = CASE WHEN $2 = 'done' THEN now() ELSE NULL END,
+       updated_at = now()
+ WHERE id = $1;
+
+-- name: UpdateTaskCardMeta :exec
+UPDATE task_card
+   SET title = COALESCE(sqlc.narg('title')::text, title),
+       summary = COALESCE(sqlc.narg('summary')::text, summary),
+       sort_order = COALESCE(sqlc.narg('sort_order')::double precision, sort_order),
+       updated_at = now()
+ WHERE id = $1;
+
+-- name: DeleteTaskCard :exec
+DELETE FROM task_card WHERE id = $1;

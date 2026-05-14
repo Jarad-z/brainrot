@@ -45,6 +45,24 @@ type AgentRuntime struct {
 	CreatedAt     time.Time   `json:"created_at"`
 }
 
+type AgentTaskQueue struct {
+	ID               uuid.UUID   `json:"id"`
+	WorkspaceID      uuid.UUID   `json:"workspace_id"`
+	TaskCardID       uuid.UUID   `json:"task_card_id"`
+	AgentID          uuid.UUID   `json:"agent_id"`
+	RuntimeID        uuid.UUID   `json:"runtime_id"`
+	TriggerMessageID *uuid.UUID  `json:"trigger_message_id"`
+	SessionID        pgtype.Text `json:"session_id"`
+	AgentSnapshot    []byte      `json:"agent_snapshot"`
+	Status           string      `json:"status"`
+	Error            pgtype.Text `json:"error"`
+	Metadata         []byte      `json:"metadata"`
+	CreatedAt        time.Time   `json:"created_at"`
+	ClaimedAt        *time.Time  `json:"claimed_at"`
+	StartedAt        *time.Time  `json:"started_at"`
+	FinishedAt       *time.Time  `json:"finished_at"`
+}
+
 type AppUser struct {
 	ID           uuid.UUID   `json:"id"`
 	Email        string      `json:"email"`
@@ -55,6 +73,47 @@ type AppUser struct {
 	UpdatedAt    time.Time   `json:"updated_at"`
 }
 
+type ApprovalRequest struct {
+	ID           uuid.UUID   `json:"id"`
+	RunID        uuid.UUID   `json:"run_id"`
+	TaskCardID   uuid.UUID   `json:"task_card_id"`
+	ToolName     string      `json:"tool_name"`
+	ToolInput    []byte      `json:"tool_input"`
+	Status       string      `json:"status"`
+	DecidedBy    *uuid.UUID  `json:"decided_by"`
+	DecidedAt    *time.Time  `json:"decided_at"`
+	DecisionNote pgtype.Text `json:"decision_note"`
+	CreatedAt    time.Time   `json:"created_at"`
+	ExpiresAt    time.Time   `json:"expires_at"`
+}
+
+type Artifact struct {
+	ID         uuid.UUID  `json:"id"`
+	ProjectID  uuid.UUID  `json:"project_id"`
+	TaskCardID *uuid.UUID `json:"task_card_id"`
+	TaskRunID  *uuid.UUID `json:"task_run_id"`
+	Filename   string     `json:"filename"`
+	MimeType   string     `json:"mime_type"`
+	SizeBytes  int64      `json:"size_bytes"`
+	BlobKey    string     `json:"blob_key"`
+	Sha256     string     `json:"sha256"`
+	Source     string     `json:"source"`
+	Excluded   bool       `json:"excluded"`
+	CreatedAt  time.Time  `json:"created_at"`
+}
+
+type Asset struct {
+	ID         uuid.UUID `json:"id"`
+	ProjectID  uuid.UUID `json:"project_id"`
+	Filename   string    `json:"filename"`
+	MimeType   string    `json:"mime_type"`
+	SizeBytes  int64     `json:"size_bytes"`
+	BlobKey    string    `json:"blob_key"`
+	Sha256     string    `json:"sha256"`
+	UploadedBy uuid.UUID `json:"uploaded_by"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
 type InstallToken struct {
 	TokenHash         string     `json:"token_hash"`
 	WorkspaceID       uuid.UUID  `json:"workspace_id"`
@@ -62,6 +121,43 @@ type InstallToken struct {
 	ExpiresAt         time.Time  `json:"expires_at"`
 	ConsumedAt        *time.Time `json:"consumed_at"`
 	ConsumedRuntimeID *uuid.UUID `json:"consumed_runtime_id"`
+}
+
+type Message struct {
+	ID            uuid.UUID   `json:"id"`
+	TaskCardID    uuid.UUID   `json:"task_card_id"`
+	Role          string      `json:"role"`
+	AuthorUserID  *uuid.UUID  `json:"author_user_id"`
+	AuthorAgentID *uuid.UUID  `json:"author_agent_id"`
+	Content       []byte      `json:"content"`
+	TaskRunID     *uuid.UUID  `json:"task_run_id"`
+	Seq           pgtype.Int4 `json:"seq"`
+	Metadata      []byte      `json:"metadata"`
+	CreatedAt     time.Time   `json:"created_at"`
+}
+
+type Project struct {
+	ID          uuid.UUID `json:"id"`
+	WorkspaceID uuid.UUID `json:"workspace_id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Archived    bool      `json:"archived"`
+	CreatedBy   uuid.UUID `json:"created_by"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type TaskCard struct {
+	ID        uuid.UUID  `json:"id"`
+	ProjectID uuid.UUID  `json:"project_id"`
+	Title     string     `json:"title"`
+	Summary   string     `json:"summary"`
+	Status    string     `json:"status"`
+	SortOrder float64    `json:"sort_order"`
+	CreatedBy uuid.UUID  `json:"created_by"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+	DoneAt    *time.Time `json:"done_at"`
 }
 
 type UserSession struct {

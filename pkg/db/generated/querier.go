@@ -13,34 +13,72 @@ import (
 type Querier interface {
 	AddMember(ctx context.Context, arg AddMemberParams) error
 	ArchiveAgent(ctx context.Context, id uuid.UUID) error
+	ArchiveProject(ctx context.Context, id uuid.UUID) error
+	CancelActiveRunForCard(ctx context.Context, taskCardID uuid.UUID) (CancelActiveRunForCardRow, error)
+	ClaimPendingTasks(ctx context.Context, arg ClaimPendingTasksParams) ([]AgentTaskQueue, error)
 	ConsumeInstallToken(ctx context.Context, arg ConsumeInstallTokenParams) (uuid.UUID, error)
 	CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error)
+	CreateApproval(ctx context.Context, arg CreateApprovalParams) (ApprovalRequest, error)
 	CreateInstallToken(ctx context.Context, arg CreateInstallTokenParams) error
+	CreateProject(ctx context.Context, arg CreateProjectParams) (Project, error)
 	CreateRuntime(ctx context.Context, arg CreateRuntimeParams) (AgentRuntime, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (UserSession, error)
+	CreateTaskCard(ctx context.Context, arg CreateTaskCardParams) (TaskCard, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (AppUser, error)
 	CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams) (Workspace, error)
+	DecideApproval(ctx context.Context, arg DecideApprovalParams) (ApprovalRequest, error)
+	DeleteAsset(ctx context.Context, id uuid.UUID) error
 	DeleteExpiredSessions(ctx context.Context) error
 	DeleteMember(ctx context.Context, arg DeleteMemberParams) error
 	DeleteSession(ctx context.Context, tokenHash string) error
+	DeleteTaskCard(ctx context.Context, id uuid.UUID) error
+	EnqueueTask(ctx context.Context, arg EnqueueTaskParams) (AgentTaskQueue, error)
+	FinishRun(ctx context.Context, arg FinishRunParams) error
 	GetAgent(ctx context.Context, id uuid.UUID) (Agent, error)
 	GetAgentByHandle(ctx context.Context, arg GetAgentByHandleParams) (Agent, error)
+	GetApproval(ctx context.Context, id uuid.UUID) (ApprovalRequest, error)
+	GetArtifact(ctx context.Context, id uuid.UUID) (Artifact, error)
+	GetAsset(ctx context.Context, id uuid.UUID) (Asset, error)
 	GetMemberRole(ctx context.Context, arg GetMemberRoleParams) (string, error)
+	GetProject(ctx context.Context, id uuid.UUID) (Project, error)
+	GetRun(ctx context.Context, id uuid.UUID) (AgentTaskQueue, error)
 	GetRuntime(ctx context.Context, id uuid.UUID) (AgentRuntime, error)
 	GetRuntimeWithSecret(ctx context.Context, id uuid.UUID) (GetRuntimeWithSecretRow, error)
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (GetSessionByTokenHashRow, error)
+	GetTaskCard(ctx context.Context, id uuid.UUID) (TaskCard, error)
 	GetUserByEmail(ctx context.Context, email string) (AppUser, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (AppUser, error)
 	GetWorkspaceWithRole(ctx context.Context, arg GetWorkspaceWithRoleParams) (GetWorkspaceWithRoleRow, error)
+	InsertAgentMessage(ctx context.Context, arg InsertAgentMessageParams) (Message, error)
+	InsertArtifact(ctx context.Context, arg InsertArtifactParams) (Artifact, error)
+	InsertAsset(ctx context.Context, arg InsertAssetParams) (Asset, error)
+	InsertSystemMessage(ctx context.Context, arg InsertSystemMessageParams) (Message, error)
+	InsertUserMessage(ctx context.Context, arg InsertUserMessageParams) (Message, error)
 	ListAgentsByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]Agent, error)
+	ListApprovalsByCard(ctx context.Context, taskCardID uuid.UUID) ([]ApprovalRequest, error)
+	ListArtifactsByProject(ctx context.Context, arg ListArtifactsByProjectParams) ([]Artifact, error)
+	ListAssetsByProject(ctx context.Context, projectID uuid.UUID) ([]Asset, error)
 	ListMembers(ctx context.Context, workspaceID uuid.UUID) ([]ListMembersRow, error)
+	ListMessagesByCard(ctx context.Context, taskCardID uuid.UUID) ([]Message, error)
+	ListProjectsByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]Project, error)
+	ListRunsByCard(ctx context.Context, taskCardID uuid.UUID) ([]AgentTaskQueue, error)
 	ListRuntimesByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]AgentRuntime, error)
+	ListTaskCardsByProject(ctx context.Context, projectID uuid.UUID) ([]ListTaskCardsByProjectRow, error)
 	ListWorkspacesForUser(ctx context.Context, userID uuid.UUID) ([]Workspace, error)
+	MarkMessageQueued(ctx context.Context, id uuid.UUID) error
 	MarkRuntimesStale(ctx context.Context) ([]MarkRuntimesStaleRow, error)
 	RevokeRuntime(ctx context.Context, id uuid.UUID) error
+	SetArtifactExcluded(ctx context.Context, arg SetArtifactExcludedParams) error
+	SetRunAwaitingApproval(ctx context.Context, id uuid.UUID) error
+	SetRunRunning(ctx context.Context, id uuid.UUID) error
+	SetRunRunningFromApproval(ctx context.Context, id uuid.UUID) error
+	SweepStaleRuns(ctx context.Context) ([]SweepStaleRunsRow, error)
+	TimeoutExpiredApprovals(ctx context.Context) ([]TimeoutExpiredApprovalsRow, error)
 	UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent, error)
 	UpdateMemberRole(ctx context.Context, arg UpdateMemberRoleParams) error
 	UpdateRuntimeHeartbeat(ctx context.Context, arg UpdateRuntimeHeartbeatParams) error
+	UpdateTaskCardMeta(ctx context.Context, arg UpdateTaskCardMetaParams) error
+	UpdateTaskCardStatus(ctx context.Context, arg UpdateTaskCardStatusParams) error
 }
 
 var _ Querier = (*Queries)(nil)
