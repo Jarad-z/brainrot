@@ -1,0 +1,182 @@
+package claude
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"sync"
+	"time"
+
+	"github.com/zhangtema/brainrot/internal/daemon/backend"
+)
+
+type Backend struct {
+	BinaryPath string
+
+	mu         sync.Mutex
+	stdin      io.WriteCloser
+	sessionID  string
+	stderrTail *StderrTail
+}
+
+func New() (*Backend, error) {
+	p, err := exec.LookPath("claude")
+	if err != nil {
+		return nil, errors.New("claude CLI not found in PATH")
+	}
+	return &Backend{BinaryPath: p, stderrTail: NewStderrTail(8 * 1024)}, nil
+}
+
+func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task, onEvent func(backend.Event)) error {
+	args := []string{"-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"}
+	if task.Model != "" {
+		args = append(args, "--model", task.Model)
+	}
+	if task.SessionID != "" {
+		args = append(args, "--resume", task.SessionID)
+	}
+	args = append(args, task.CustomArgs...)
+
+	if mcpPath, err := WriteMCPConfig(workdir, task.MCPConfig); err == nil && mcpPath != "" {
+		args = append(args, "--mcp-config", mcpPath)
+	}
+
+	cmd := exec.CommandContext(ctx, c.BinaryPath, args...)
+	cmd.Dir = workdir
+	cmd.Env = mergeEnv(os.Environ(), task.CustomEnv)
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return err
+	}
+
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+
+	c.mu.Lock()
+	c.stdin = stdin
+	c.mu.Unlock()
+
+	go c.stderrTail.ReadFrom(stderr)
+
+	go func() {
+		defer func() {
+			c.mu.Lock()
+			if c.stdin != nil {
+				_ = c.stdin.Close()
+				c.stdin = nil
+			}
+			c.mu.Unlock()
+		}()
+		writeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		_ = writeStreamJSONInput(writeCtx, stdin, task)
+	}()
+
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 1<<20), 16<<20)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		ev, sess, err := parseClaudeStreamLine(line)
+		if err != nil {
+			continue
+		}
+		if sess != "" {
+			c.mu.Lock()
+			c.sessionID = sess
+			c.mu.Unlock()
+		}
+		onEvent(ev)
+	}
+	if waitErr := cmd.Wait(); waitErr != nil {
+		return fmt.Errorf("claude exited: %w; stderr: %s", waitErr, c.stderrTail.Snapshot())
+	}
+	return nil
+}
+
+func (c *Backend) WriteApproval(approvalID string, decision backend.ApprovalDecision) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stdin == nil {
+		return
+	}
+	resp := map[string]any{
+		"type":        "permission_response",
+		"approval_id": approvalID,
+		"decision":    string(decision),
+	}
+	b, _ := json.Marshal(resp)
+	b = append(b, '\n')
+	_, _ = c.stdin.Write(b)
+}
+
+func (c *Backend) SessionID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sessionID
+}
+
+func writeStreamJSONInput(ctx context.Context, w io.Writer, task backend.Task) error {
+	prompt := buildPrompt(task)
+	msg := map[string]any{
+		"type": "user",
+		"message": map[string]any{
+			"role":    "user",
+			"content": []map[string]any{{"type": "text", "text": prompt}},
+		},
+	}
+	b, _ := json.Marshal(msg)
+	b = append(b, '\n')
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.Write(b)
+		done <- err
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-done:
+		return err
+	}
+}
+
+func buildPrompt(task backend.Task) string {
+	out := ""
+	if task.Instructions != "" {
+		out += "# System instructions\n" + task.Instructions + "\n\n"
+	}
+	if len(task.History) > 0 {
+		out += "# Recent history\n"
+		for _, h := range task.History {
+			out += "[" + h.Role + "] " + h.Content + "\n"
+		}
+		out += "\n"
+	}
+	out += "# Current request\n" + task.TriggerText + "\n"
+	return out
+}
+
+func mergeEnv(base []string, custom map[string]string) []string {
+	out := append([]string(nil), base...)
+	for k, v := range custom {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
