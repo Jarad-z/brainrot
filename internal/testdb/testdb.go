@@ -1,0 +1,80 @@
+//go:build integration
+
+package testdb
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/golang-migrate/migrate/v4"
+	_ "github.com/golang-migrate/migrate/v4/database/postgres"
+	_ "github.com/golang-migrate/migrate/v4/source/file"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go/modules/postgres"
+)
+
+// Start launches a fresh Postgres 17 container, applies all migrations,
+// and returns a connected pool. The container is torn down when t completes.
+func Start(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	ctx := context.Background()
+
+	pgC, err := postgres.Run(ctx,
+		"postgres:17",
+		postgres.WithDatabase("brainrot_test"),
+		postgres.WithUsername("brainrot"),
+		postgres.WithPassword("brainrot_test"),
+		postgres.BasicWaitStrategies(),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pgC.Terminate(ctx) })
+
+	connStr, err := pgC.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err)
+
+	migrationsURL := migrationsFileURL(findMigrationsDir(t))
+	m, err := migrate.New(migrationsURL, connStr)
+	require.NoError(t, err)
+	require.NoError(t, m.Up())
+
+	pool, err := pgxpool.New(ctx, connStr)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// migrationsFileURL converts an OS path to a file URL the
+// golang-migrate file source can parse on both POSIX and Windows.
+// On Windows we use the opaque form (file:D:/repo/migrations) so the
+// drive letter survives net/url parsing — file:// variants either lose
+// the drive letter (file:///D:/...) or treat it as a host (file://D:/...).
+func migrationsFileURL(path string) string {
+	slashed := filepath.ToSlash(path)
+	if strings.HasPrefix(slashed, "/") {
+		// POSIX absolute path
+		return "file://" + slashed
+	}
+	// Windows absolute path with drive letter (e.g. D:/repo/migrations)
+	return "file:" + slashed
+}
+
+func findMigrationsDir(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	for {
+		candidate := filepath.Join(wd, "migrations")
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			return candidate
+		}
+		parent := filepath.Dir(wd)
+		if parent == wd {
+			t.Fatalf("could not find migrations dir starting from %s", wd)
+		}
+		wd = parent
+	}
+}
