@@ -1,0 +1,54 @@
+package protocol
+
+import "github.com/google/uuid"
+
+// ClaimedTask is what server returns from /api/daemon/claim.
+type ClaimedTask struct {
+	RunID         uuid.UUID        `json:"run_id"`
+	TaskCardID    uuid.UUID        `json:"task_card_id"`
+	WorkspaceID   uuid.UUID        `json:"workspace_id"`
+	AgentSnapshot AgentSnapshot    `json:"agent_snapshot"`
+	TriggerText   string           `json:"trigger_text"`
+	History       []HistoryMessage `json:"history"`
+	SessionID     string           `json:"session_id,omitempty"`
+	WorkdirHint   string           `json:"workdir_hint,omitempty"`
+}
+
+type AgentSnapshot struct {
+	ID           uuid.UUID         `json:"id"`
+	Handle       string            `json:"handle"`
+	Name         string            `json:"name"`
+	Model        string            `json:"model,omitempty"`
+	Instructions string            `json:"instructions"`
+	CustomEnv    map[string]string `json:"custom_env"`
+	CustomArgs   []string          `json:"custom_args"`
+	MCPConfig    map[string]any    `json:"mcp_config"`
+}
+
+type HistoryMessage struct {
+	Role    string `json:"role"`
+	Author  string `json:"author"`
+	Content string `json:"content"`
+}
+
+type MessageReport struct {
+	Seq     int            `json:"seq"`
+	Role    string         `json:"role"`
+	Content map[string]any `json:"content"`
+}
+
+type CompleteReq struct {
+	Status    string `json:"status"`
+	Error     string `json:"error,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+}
+
+type ApprovalReq struct {
+	ToolName         string         `json:"tool_name"`
+	ToolInput        map[string]any `json:"tool_input"`
+	ExpiresInSeconds int            `json:"expires_in_seconds"`
+}
+
+type ApprovalResp struct {
+	ApprovalID uuid.UUID `json:"approval_id"`
+}
