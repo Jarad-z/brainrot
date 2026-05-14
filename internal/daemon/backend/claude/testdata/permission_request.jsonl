@@ -1,0 +1,1 @@
+{"type":"permission_request","tool_name":"Bash","tool_use_id":"tu_2","input":{"command":"rm -rf node_modules"}}
