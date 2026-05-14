@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 
 	"github.com/google/uuid"
@@ -79,7 +80,40 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 	_ = d.Client.Complete(ctx, t.RunID, protocol.CompleteReq{Status: status, Error: errStr, SessionID: sessionID})
 }
 
-// handlePermissionRequest is wired in Phase 7; placeholder for now.
 func (d *Daemon) handlePermissionRequest(ctx context.Context, runID uuid.UUID, ev backend.Event, b backend.Backend) {
-	b.WriteApproval("placeholder", backend.ApprovalApproved)
+	var p struct {
+		ToolName  string         `json:"tool_name"`
+		Input     map[string]any `json:"input"`
+		ToolUseID string         `json:"tool_use_id"`
+	}
+	_ = json.Unmarshal(ev.Payload, &p)
+
+	approvalID, err := d.Client.ReportApproval(ctx, runID, protocol.ApprovalReq{
+		ToolName: p.ToolName, ToolInput: p.Input, ExpiresInSeconds: 3600,
+	})
+	if err != nil {
+		log.Printf("approval request run=%s: %v", runID, err)
+		b.WriteApproval(p.ToolUseID, backend.ApprovalDenied)
+		return
+	}
+
+	ch := make(chan backend.ApprovalDecision, 1)
+	if v, ok := d.runs.Load(runID); ok {
+		run := v.(*Run)
+		run.mu.Lock()
+		run.approvalChans[approvalID] = ch
+		run.mu.Unlock()
+		defer func() {
+			run.mu.Lock()
+			delete(run.approvalChans, approvalID)
+			run.mu.Unlock()
+		}()
+	}
+
+	select {
+	case <-ctx.Done():
+		b.WriteApproval(p.ToolUseID, backend.ApprovalDenied)
+	case decision := <-ch:
+		b.WriteApproval(p.ToolUseID, decision)
+	}
 }
