@@ -7,7 +7,7 @@ package dbgen
 import (
 	"context"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/google/uuid"
 )
 
 type Querier interface {
@@ -17,7 +17,7 @@ type Querier interface {
 	DeleteSession(ctx context.Context, tokenHash string) error
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (GetSessionByTokenHashRow, error)
 	GetUserByEmail(ctx context.Context, email string) (AppUser, error)
-	GetUserByID(ctx context.Context, id pgtype.UUID) (AppUser, error)
+	GetUserByID(ctx context.Context, id uuid.UUID) (AppUser, error)
 }
 
 var _ Querier = (*Queries)(nil)

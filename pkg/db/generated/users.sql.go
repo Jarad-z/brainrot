@@ -8,7 +8,7 @@ package dbgen
 import (
 	"context"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/google/uuid"
 )
 
 const createUser = `-- name: CreateUser :one
@@ -61,7 +61,7 @@ const getUserByID = `-- name: GetUserByID :one
 SELECT id, email, name, avatar_url, password_hash, created_at, updated_at FROM app_user WHERE id = $1
 `
 
-func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (AppUser, error) {
+func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (AppUser, error) {
 	row := q.db.QueryRow(ctx, getUserByID, id)
 	var i AppUser
 	err := row.Scan(
