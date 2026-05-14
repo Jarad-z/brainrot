@@ -145,6 +145,11 @@ func (h *Harness) StartDaemon(ctx context.Context, name string, script []backend
 	require.NoError(h.t, err)
 	cfg.PollInterval = 200 * time.Millisecond
 	cfg.HeartbeatInterval = 500 * time.Millisecond
+	// Pin workdir to t.TempDir() so the disk-space guard does not depend on
+	// the user's home-drive free space (CI runners and dev machines may have
+	// <5 GB free on the home volume, which would make the daemon heartbeat
+	// online=false and stall every test that waits for runtime.Online).
+	cfg.WorkdirRoot = h.t.TempDir()
 
 	factory := func(bt backend.Task) backend.Backend { return fake.New(script) }
 	d, err := daemon.New(cfg, factory)
