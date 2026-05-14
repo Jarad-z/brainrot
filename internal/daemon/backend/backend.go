@@ -1,0 +1,47 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+)
+
+type Task struct {
+	RunID        string
+	WorkspaceID  string
+	TaskCardID   string
+	AgentHandle  string
+	AgentName    string
+	Instructions string
+	Model        string
+	CustomEnv    map[string]string
+	CustomArgs   []string
+	MCPConfig    map[string]any
+	SessionID    string
+	TriggerText  string
+	History      []HistoryMessage
+}
+
+type HistoryMessage struct {
+	Role    string
+	Content string
+}
+
+type Event struct {
+	Type    string
+	Seq     int
+	Payload json.RawMessage
+	DelayMs int
+}
+
+type ApprovalDecision string
+
+const (
+	ApprovalApproved ApprovalDecision = "approved"
+	ApprovalDenied   ApprovalDecision = "denied"
+	ApprovalTimeout  ApprovalDecision = "timeout"
+)
+
+type Backend interface {
+	Execute(ctx context.Context, workdir string, task Task, onEvent func(Event)) error
+	WriteApproval(approvalID string, decision ApprovalDecision)
+}
