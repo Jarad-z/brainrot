@@ -25,6 +25,10 @@ func NewRun(pool *pgxpool.Pool, q *dbgen.Queries) *Run {
 
 func (s *Run) WithBus(b *events.Bus) *Run { s.bus = b; return s }
 
+func (s *Run) ListByCard(ctx context.Context, cardID uuid.UUID) ([]dbgen.AgentTaskQueue, error) {
+	return s.q.ListRunsByCard(ctx, cardID)
+}
+
 // AppendAgentMessage inserts an agent-role message for this run with (run_id, seq)
 // idempotency. If the run is still pending/claimed it is moved to running.
 func (s *Run) AppendAgentMessage(ctx context.Context, runID uuid.UUID, seq int32, content map[string]any) (uuid.UUID, error) {

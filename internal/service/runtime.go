@@ -145,6 +145,10 @@ func (s *Runtime) Revoke(ctx context.Context, runtimeID, caller, wsID uuid.UUID)
 	return s.q.RevokeRuntime(ctx, runtimeID)
 }
 
+func (s *Runtime) ListByWorkspace(ctx context.Context, wsID uuid.UUID) ([]dbgen.AgentRuntime, error) {
+	return s.q.ListRuntimesByWorkspace(ctx, wsID)
+}
+
 // textOrNull converts an empty string to a NULL pgtype.Text. Empty host/os/arch
 // are stored as SQL NULL (not "") so distinct() and joins behave intuitively.
 func textOrNull(s string) pgtype.Text {

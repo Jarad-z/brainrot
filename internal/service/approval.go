@@ -34,6 +34,10 @@ func NewApproval(pool *pgxpool.Pool, q *dbgen.Queries) *Approval {
 func (a *Approval) WithBus(b *events.Bus) *Approval         { a.bus = b; return a }
 func (a *Approval) WithNotifier(n *daemonws.Notifier) *Approval { a.not = n; return a }
 
+func (a *Approval) ListByCard(ctx context.Context, cardID uuid.UUID) ([]dbgen.ApprovalRequest, error) {
+	return a.q.ListApprovalsByCard(ctx, cardID)
+}
+
 // Request creates an approval_request and sets the run to awaiting_approval.
 func (a *Approval) Request(ctx context.Context, runIDStr string, toolName string, input map[string]any, ttl time.Duration) (dbgen.ApprovalRequest, error) {
 	runID, err := uuid.Parse(runIDStr)

@@ -1,0 +1,160 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"github.com/zhangtema/brainrot/internal/blob"
+	"github.com/zhangtema/brainrot/internal/daemon"
+	"github.com/zhangtema/brainrot/internal/daemon/backend"
+	"github.com/zhangtema/brainrot/internal/daemon/backend/fake"
+	"github.com/zhangtema/brainrot/internal/daemonws"
+	"github.com/zhangtema/brainrot/internal/events"
+	"github.com/zhangtema/brainrot/internal/handler"
+	"github.com/zhangtema/brainrot/internal/handler/middleware"
+	"github.com/zhangtema/brainrot/internal/realtime"
+	"github.com/zhangtema/brainrot/internal/service"
+	"github.com/zhangtema/brainrot/internal/testdb"
+	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
+)
+
+type Harness struct {
+	t          *testing.T
+	Server     *httptest.Server
+	Auth       *service.Auth
+	Workspace  *service.Workspace
+	Runtime    *service.Runtime
+	Agent      *service.Agent
+	Project    *service.Project
+	Task       *service.Task
+	Message    *service.Message
+	Asset      *service.Asset
+	Run        *service.Run
+	Approval   *service.Approval
+	Artifact   *service.Artifact
+	Bus        *events.Bus
+	BrowserHub *realtime.Hub
+	DaemonHub  *daemonws.Hub
+	BlobStore  blob.BlobStore
+	HTTPClient *http.Client
+	Daemons    []*daemon.Daemon
+	cancel     context.CancelFunc
+}
+
+func newHarness(t *testing.T) *Harness {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	bus := events.NewBus()
+	rtHub := realtime.NewHub()
+	dHub := daemonws.NewHub()
+	notifier := &daemonws.Notifier{Hub: dHub}
+
+	authS := service.NewAuth(pool, q)
+	wsS := service.NewWorkspace(pool, q)
+	rtS := service.NewRuntime(pool, q)
+	agS := service.NewAgent(pool, q, wsS)
+	pjS := service.NewProject(pool, q, wsS)
+	tkS := service.NewTask(pool, q, wsS, pjS).WithBus(bus)
+	msgS := service.NewMessage(pool, q, wsS, agS).WithBus(bus)
+	bsStore, _ := blob.NewLocalFS(t.TempDir())
+	asS := service.NewAsset(pool, q, wsS, pjS, bsStore).WithBus(bus)
+	runS := service.NewRun(pool, q).WithBus(bus)
+	apS := service.NewApproval(pool, q).WithBus(bus).WithNotifier(notifier)
+	artS := service.NewArtifact(pool, q, bsStore).WithBus(bus)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := make(chan struct{})
+	go func() { <-ctx.Done(); close(stop) }()
+	ch := bus.Subscribe(stop)
+	go func() {
+		for ev := range ch {
+			rtHub.Broadcast(ev)
+		}
+	}()
+
+	r := chi.NewRouter()
+	ah := &handler.AuthHandler{Svc: authS}
+	wh := &handler.WorkspaceHandler{Svc: wsS, RuntimeSvc: rtS}
+	r.Route("/api/v1", func(r chi.Router) {
+		r.Post("/auth/register", ah.Register)
+		r.Post("/auth/login", ah.Login)
+		r.Post("/auth/logout", ah.Logout)
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.RequireSession(authS))
+			r.Get("/me", ah.Me)
+			r.Post("/workspaces", wh.Create)
+			r.Post("/workspaces/{ws_id}/members", wh.AddMember)
+			r.Post("/workspaces/{ws_id}/install-tokens", wh.IssueInstallToken)
+			r.Post("/workspaces/{ws_id}/agents", (&handler.AgentHandler{Svc: agS}).Create)
+			r.Post("/workspaces/{ws_id}/projects", (&handler.ProjectHandler{Svc: pjS}).Create)
+			r.Post("/projects/{project_id}/tasks", (&handler.TaskHandler{Svc: tkS, OnCancel: notifier.CancelRun}).Create)
+			r.Post("/projects/{project_id}/assets", (&handler.AssetHandler{Svc: asS}).Upload)
+			r.Post("/tasks/{task_id}/messages", (&handler.MessageHandler{Svc: msgS, OnWakeup: notifier.Wakeup}).Append)
+			r.Post("/approvals/{approval_id}/decide", (&handler.ApprovalHandler{Svc: apS}).Decide)
+		})
+	})
+	dh := &handler.DaemonHandler{Svc: rtS, Run: runS, Artifact: artS, Approval: apS}
+	r.Route("/api/daemon", func(r chi.Router) {
+		r.Post("/register", dh.Register)
+		dwsh := &handler.DaemonWSHandler{Hub: dHub, Svc: rtS}
+		r.Get("/ws", dwsh.Serve)
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.RequireRuntime(rtS))
+			r.Post("/heartbeat", dh.Heartbeat)
+			r.Post("/claim", dh.Claim)
+			r.Post("/runs/{run_id}/messages", dh.Messages)
+			r.Post("/runs/{run_id}/complete", dh.Complete)
+			r.Post("/runs/{run_id}/approvals", dh.RequestApproval)
+			r.Post("/runs/{run_id}/artifacts", dh.UploadArtifact)
+		})
+	})
+
+	srv := httptest.NewServer(r)
+
+	sw := service.NewSweeper(pool, q, bus, notifier, apS)
+	sw.Interval = 100 * time.Millisecond
+	go sw.Run(ctx)
+
+	h := &Harness{
+		t: t, Server: srv,
+		Auth: authS, Workspace: wsS, Runtime: rtS, Agent: agS, Project: pjS,
+		Task: tkS, Message: msgS, Asset: asS, Run: runS, Approval: apS, Artifact: artS,
+		Bus: bus, BrowserHub: rtHub, DaemonHub: dHub, BlobStore: bsStore,
+		HTTPClient: &http.Client{Timeout: 10 * time.Second},
+		cancel:     cancel,
+	}
+	t.Cleanup(func() {
+		cancel()
+		srv.Close()
+	})
+	return h
+}
+
+func (h *Harness) StartDaemon(ctx context.Context, name string, script []backend.Event, registerToken string) *daemon.Daemon {
+	cfgPath := h.t.TempDir() + "/daemon.yaml"
+	require.NoError(h.t, daemon.Register(ctx, cfgPath, h.Server.URL, registerToken, name))
+	cfg, err := daemon.LoadConfig(cfgPath)
+	require.NoError(h.t, err)
+	cfg.PollInterval = 200 * time.Millisecond
+	cfg.HeartbeatInterval = 500 * time.Millisecond
+
+	factory := func(bt backend.Task) backend.Backend { return fake.New(script) }
+	d, err := daemon.New(cfg, factory)
+	require.NoError(h.t, err)
+	h.Daemons = append(h.Daemons, d)
+	go d.Run(ctx)
+	return d
+}
+
+func mustUUID(s string) uuid.UUID {
+	id, _ := uuid.Parse(s)
+	return id
+}

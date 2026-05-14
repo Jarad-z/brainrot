@@ -27,6 +27,21 @@ func NewMessage(pool *pgxpool.Pool, q *dbgen.Queries, ws *Workspace, ag *Agent) 
 
 func (s *Message) WithBus(bus *events.Bus) *Message { s.bus = bus; return s }
 
+func (s *Message) ListByCard(ctx context.Context, caller, cardID uuid.UUID) ([]dbgen.Message, error) {
+	card, err := s.q.GetTaskCard(ctx, cardID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := s.q.GetProject(ctx, card.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ws.requireRole(ctx, p.WorkspaceID, caller, RoleOwner, RoleEditor, RoleViewer); err != nil {
+		return nil, err
+	}
+	return s.q.ListMessagesByCard(ctx, cardID)
+}
+
 type EnqueuedRun struct {
 	RunID     uuid.UUID
 	AgentID   uuid.UUID
