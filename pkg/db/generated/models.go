@@ -11,6 +11,40 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Agent struct {
+	ID           uuid.UUID   `json:"id"`
+	WorkspaceID  uuid.UUID   `json:"workspace_id"`
+	RuntimeID    uuid.UUID   `json:"runtime_id"`
+	Handle       string      `json:"handle"`
+	Name         string      `json:"name"`
+	AvatarUrl    pgtype.Text `json:"avatar_url"`
+	Description  string      `json:"description"`
+	Instructions string      `json:"instructions"`
+	BackendType  string      `json:"backend_type"`
+	Model        pgtype.Text `json:"model"`
+	CustomEnv    []byte      `json:"custom_env"`
+	CustomArgs   []byte      `json:"custom_args"`
+	McpConfig    []byte      `json:"mcp_config"`
+	Archived     bool        `json:"archived"`
+	CreatedAt    time.Time   `json:"created_at"`
+	UpdatedAt    time.Time   `json:"updated_at"`
+}
+
+type AgentRuntime struct {
+	ID            uuid.UUID   `json:"id"`
+	WorkspaceID   uuid.UUID   `json:"workspace_id"`
+	Name          string      `json:"name"`
+	Host          pgtype.Text `json:"host"`
+	Os            pgtype.Text `json:"os"`
+	Arch          pgtype.Text `json:"arch"`
+	SecretHash    string      `json:"secret_hash"`
+	Capacity      int32       `json:"capacity"`
+	Revoked       bool        `json:"revoked"`
+	Online        bool        `json:"online"`
+	LastHeartbeat *time.Time  `json:"last_heartbeat"`
+	CreatedAt     time.Time   `json:"created_at"`
+}
+
 type AppUser struct {
 	ID           uuid.UUID   `json:"id"`
 	Email        string      `json:"email"`
@@ -19,6 +53,15 @@ type AppUser struct {
 	PasswordHash string      `json:"password_hash"`
 	CreatedAt    time.Time   `json:"created_at"`
 	UpdatedAt    time.Time   `json:"updated_at"`
+}
+
+type InstallToken struct {
+	TokenHash         string     `json:"token_hash"`
+	WorkspaceID       uuid.UUID  `json:"workspace_id"`
+	CreatedBy         uuid.UUID  `json:"created_by"`
+	ExpiresAt         time.Time  `json:"expires_at"`
+	ConsumedAt        *time.Time `json:"consumed_at"`
+	ConsumedRuntimeID *uuid.UUID `json:"consumed_runtime_id"`
 }
 
 type UserSession struct {

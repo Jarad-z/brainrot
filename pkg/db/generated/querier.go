@@ -12,20 +12,35 @@ import (
 
 type Querier interface {
 	AddMember(ctx context.Context, arg AddMemberParams) error
+	ArchiveAgent(ctx context.Context, id uuid.UUID) error
+	ConsumeInstallToken(ctx context.Context, arg ConsumeInstallTokenParams) (uuid.UUID, error)
+	CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error)
+	CreateInstallToken(ctx context.Context, arg CreateInstallTokenParams) error
+	CreateRuntime(ctx context.Context, arg CreateRuntimeParams) (AgentRuntime, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (UserSession, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (AppUser, error)
 	CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams) (Workspace, error)
 	DeleteExpiredSessions(ctx context.Context) error
 	DeleteMember(ctx context.Context, arg DeleteMemberParams) error
 	DeleteSession(ctx context.Context, tokenHash string) error
+	GetAgent(ctx context.Context, id uuid.UUID) (Agent, error)
+	GetAgentByHandle(ctx context.Context, arg GetAgentByHandleParams) (Agent, error)
 	GetMemberRole(ctx context.Context, arg GetMemberRoleParams) (string, error)
+	GetRuntime(ctx context.Context, id uuid.UUID) (AgentRuntime, error)
+	GetRuntimeWithSecret(ctx context.Context, id uuid.UUID) (GetRuntimeWithSecretRow, error)
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (GetSessionByTokenHashRow, error)
 	GetUserByEmail(ctx context.Context, email string) (AppUser, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (AppUser, error)
 	GetWorkspaceWithRole(ctx context.Context, arg GetWorkspaceWithRoleParams) (GetWorkspaceWithRoleRow, error)
+	ListAgentsByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]Agent, error)
 	ListMembers(ctx context.Context, workspaceID uuid.UUID) ([]ListMembersRow, error)
+	ListRuntimesByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]AgentRuntime, error)
 	ListWorkspacesForUser(ctx context.Context, userID uuid.UUID) ([]Workspace, error)
+	MarkRuntimesStale(ctx context.Context) ([]MarkRuntimesStaleRow, error)
+	RevokeRuntime(ctx context.Context, id uuid.UUID) error
+	UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent, error)
 	UpdateMemberRole(ctx context.Context, arg UpdateMemberRoleParams) error
+	UpdateRuntimeHeartbeat(ctx context.Context, arg UpdateRuntimeHeartbeatParams) error
 }
 
 var _ Querier = (*Queries)(nil)
