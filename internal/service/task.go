@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/zhangtema/brainrot/internal/events"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
@@ -13,11 +14,16 @@ type Task struct {
 	q    *dbgen.Queries
 	proj *Project
 	ws   *Workspace
+	bus  *events.Bus
 }
 
 func NewTask(pool *pgxpool.Pool, q *dbgen.Queries, ws *Workspace, proj *Project) *Task {
 	return &Task{pool: pool, q: q, ws: ws, proj: proj}
 }
+
+// WithBus enables event publishing on this service.
+// Returns the receiver for fluent wiring.
+func (s *Task) WithBus(bus *events.Bus) *Task { s.bus = bus; return s }
 
 func (s *Task) Create(ctx context.Context, caller, projectID uuid.UUID, title, summary string, sortOrder float64) (dbgen.TaskCard, error) {
 	p, err := s.proj.Get(ctx, caller, projectID)
@@ -27,9 +33,19 @@ func (s *Task) Create(ctx context.Context, caller, projectID uuid.UUID, title, s
 	if err := s.ws.requireRole(ctx, p.WorkspaceID, caller, RoleOwner, RoleEditor); err != nil {
 		return dbgen.TaskCard{}, err
 	}
-	return s.q.CreateTaskCard(ctx, dbgen.CreateTaskCardParams{
+	row, err := s.q.CreateTaskCard(ctx, dbgen.CreateTaskCardParams{
 		ProjectID: projectID, Title: title, Summary: summary, SortOrder: sortOrder, CreatedBy: caller,
 	})
+	if err != nil {
+		return row, err
+	}
+	if s.bus != nil {
+		s.bus.Publish(events.Event{
+			Type: events.TaskCreated, Scope: "project", ID: row.ProjectID,
+			Payload: map[string]any{"task": row},
+		})
+	}
+	return row, nil
 }
 
 func (s *Task) List(ctx context.Context, caller, projectID uuid.UUID) ([]dbgen.ListTaskCardsByProjectRow, error) {

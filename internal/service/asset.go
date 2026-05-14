@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zhangtema/brainrot/internal/blob"
+	"github.com/zhangtema/brainrot/internal/events"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
@@ -19,11 +20,14 @@ type Asset struct {
 	ws   *Workspace
 	proj *Project
 	bs   blob.BlobStore
+	bus  *events.Bus
 }
 
 func NewAsset(pool *pgxpool.Pool, q *dbgen.Queries, ws *Workspace, proj *Project, bs blob.BlobStore) *Asset {
 	return &Asset{pool: pool, q: q, ws: ws, proj: proj, bs: bs}
 }
+
+func (a *Asset) WithBus(bus *events.Bus) *Asset { a.bus = bus; return a }
 
 // Upload reads src fully into memory to compute sha256, then stores via
 // BlobStore. For very large files, replace with a tee+hash pipeline that
@@ -46,7 +50,7 @@ func (a *Asset) Upload(ctx context.Context, caller, projectID uuid.UUID, filenam
 	if err != nil {
 		return dbgen.Asset{}, err
 	}
-	return a.q.InsertAsset(ctx, dbgen.InsertAssetParams{
+	row, err := a.q.InsertAsset(ctx, dbgen.InsertAssetParams{
 		ProjectID:  projectID,
 		Filename:   filename,
 		MimeType:   mime,
@@ -55,6 +59,16 @@ func (a *Asset) Upload(ctx context.Context, caller, projectID uuid.UUID, filenam
 		Sha256:     digest,
 		UploadedBy: caller,
 	})
+	if err != nil {
+		return row, err
+	}
+	if a.bus != nil {
+		a.bus.Publish(events.Event{
+			Type: events.AssetAdded, Scope: "project", ID: projectID,
+			Payload: map[string]any{"asset": row},
+		})
+	}
+	return row, nil
 }
 
 func (a *Asset) Get(ctx context.Context, caller, assetID uuid.UUID) (dbgen.Asset, io.ReadCloser, error) {

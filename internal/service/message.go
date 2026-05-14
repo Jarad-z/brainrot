@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/zhangtema/brainrot/internal/events"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
@@ -17,11 +18,14 @@ type Message struct {
 	q    *dbgen.Queries
 	ws   *Workspace
 	ag   *Agent
+	bus  *events.Bus
 }
 
 func NewMessage(pool *pgxpool.Pool, q *dbgen.Queries, ws *Workspace, ag *Agent) *Message {
 	return &Message{pool: pool, q: q, ws: ws, ag: ag}
 }
+
+func (s *Message) WithBus(bus *events.Bus) *Message { s.bus = bus; return s }
 
 type EnqueuedRun struct {
 	RunID     uuid.UUID
@@ -116,6 +120,12 @@ func (s *Message) AppendUser(ctx context.Context, caller, cardID uuid.UUID, text
 
 	if err := tx.Commit(ctx); err != nil {
 		return dbgen.Message{}, nil, err
+	}
+	if s.bus != nil {
+		s.bus.Publish(events.Event{
+			Type: events.MessageAppended, Scope: "task", ID: cardID,
+			Payload: map[string]any{"message": msg, "runs": runs},
+		})
 	}
 	return msg, runs, nil
 }

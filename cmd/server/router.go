@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/zhangtema/brainrot/internal/handler"
 	"github.com/zhangtema/brainrot/internal/handler/middleware"
+	"github.com/zhangtema/brainrot/internal/realtime"
 	"github.com/zhangtema/brainrot/internal/service"
 )
 
@@ -18,6 +19,7 @@ type Deps struct {
 	Task        *service.Task
 	Message     *service.Message
 	Asset       *service.Asset
+	BrowserHub  *realtime.Hub
 	OnCancelRun func(runtimeID, runID uuid.UUID)
 	OnWakeup    func(runtimeID uuid.UUID)
 }
@@ -57,6 +59,12 @@ func newRouter(d Deps) *chi.Mux {
 			r.Post("/tasks/{task_id}/messages", mh.Append)
 			r.Post("/projects/{project_id}/assets", asth.Upload)
 		})
+	})
+
+	bwsh := &handler.BrowserWSHandler{Hub: d.BrowserHub}
+	r.Route("/ws", func(r chi.Router) {
+		r.Use(middleware.RequireSession(d.Auth))
+		r.Get("/", bwsh.Serve)
 	})
 
 	r.Route("/api/daemon", func(r chi.Router) {
