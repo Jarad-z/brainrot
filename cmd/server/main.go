@@ -30,9 +30,12 @@ func main() {
 	defer pool.Close()
 
 	q := dbgen.New(pool)
+	wsSvc := service.NewWorkspace(pool, q)
 	deps := Deps{
 		Auth:      service.NewAuth(pool, q),
-		Workspace: service.NewWorkspace(pool, q),
+		Workspace: wsSvc,
+		Runtime:   service.NewRuntime(pool, q),
+		Agent:     service.NewAgent(pool, q, wsSvc),
 	}
 
 	srv := &http.Server{

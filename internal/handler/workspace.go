@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -11,7 +12,10 @@ import (
 	"github.com/zhangtema/brainrot/internal/service"
 )
 
-type WorkspaceHandler struct{ Svc *service.Workspace }
+type WorkspaceHandler struct {
+	Svc        *service.Workspace
+	RuntimeSvc *service.Runtime
+}
 
 type createWorkspaceReq struct {
 	Name string `json:"name"`
@@ -64,4 +68,24 @@ func (h *WorkspaceHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type installTokenResp struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (h *WorkspaceHandler) IssueInstallToken(w http.ResponseWriter, r *http.Request) {
+	wsID, err := uuid.Parse(chi.URLParam(r, "ws_id"))
+	if err != nil {
+		http.Error(w, "bad ws_id", http.StatusBadRequest)
+		return
+	}
+	caller := middleware.MustUserID(r.Context())
+	tok, exp, err := h.RuntimeSvc.IssueInstallToken(r.Context(), wsID, caller, time.Hour)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusCreated, installTokenResp{Token: tok, ExpiresAt: exp})
 }
