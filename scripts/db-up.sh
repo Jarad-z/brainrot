@@ -5,4 +5,4 @@ echo "waiting for postgres healthy..."
 until docker compose exec -T postgres pg_isready -U brainrot >/dev/null 2>&1; do
   sleep 1
 done
-echo "postgres ready at localhost:5432"
+echo "postgres ready at localhost:5433"
