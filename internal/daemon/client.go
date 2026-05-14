@@ -1,0 +1,146 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/zhangtema/brainrot/pkg/protocol"
+)
+
+type Client struct {
+	BaseURL   string
+	RuntimeID uuid.UUID
+	Secret    string
+	HTTP      *http.Client
+}
+
+func NewClient(baseURL string, runtimeID uuid.UUID, secret string) *Client {
+	return &Client{
+		BaseURL:   baseURL,
+		RuntimeID: runtimeID,
+		Secret:    secret,
+		HTTP:      &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, rd)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Runtime-Id", c.RuntimeID.String())
+	req.Header.Set("Authorization", "Bearer "+c.Secret)
+	return c.HTTP.Do(req)
+}
+
+func (c *Client) Register(ctx context.Context, installToken, host, osName, arch, name string) (uuid.UUID, string, error) {
+	body := map[string]string{
+		"install_token": installToken,
+		"host":          host, "os": osName, "arch": arch, "name": name,
+	}
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequestWithContext(ctx, "POST", c.BaseURL+"/api/daemon/register", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		return uuid.Nil, "", fmt.Errorf("register: %d %s", resp.StatusCode, string(body))
+	}
+	var out struct {
+		RuntimeID     uuid.UUID `json:"runtime_id"`
+		RuntimeSecret string    `json:"runtime_secret"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return out.RuntimeID, out.RuntimeSecret, nil
+}
+
+func (c *Client) Heartbeat(ctx context.Context, online bool, active int, capacity *int32, reason string) error {
+	body := map[string]any{"online": online, "active_tasks": active, "reason": reason}
+	if capacity != nil {
+		body["capacity"] = *capacity
+	}
+	resp, err := c.do(ctx, "POST", "/api/daemon/heartbeat", body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("heartbeat: %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (c *Client) Claim(ctx context.Context, max int32) ([]protocol.ClaimedTask, error) {
+	resp, err := c.do(ctx, "POST", "/api/daemon/claim", map[string]int32{"max": max})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("claim: %d", resp.StatusCode)
+	}
+	var out struct {
+		Tasks []protocol.ClaimedTask `json:"tasks"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Tasks, nil
+}
+
+func (c *Client) ReportMessage(ctx context.Context, runID uuid.UUID, mr protocol.MessageReport) error {
+	resp, err := c.do(ctx, "POST", "/api/daemon/runs/"+runID.String()+"/messages", mr)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("messages: %d %s", resp.StatusCode, body)
+	}
+	return nil
+}
+
+func (c *Client) Complete(ctx context.Context, runID uuid.UUID, req protocol.CompleteReq) error {
+	resp, err := c.do(ctx, "POST", "/api/daemon/runs/"+runID.String()+"/complete", req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("complete: %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (c *Client) ReportApproval(ctx context.Context, runID uuid.UUID, req protocol.ApprovalReq) (uuid.UUID, error) {
+	resp, err := c.do(ctx, "POST", "/api/daemon/runs/"+runID.String()+"/approvals", req)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return uuid.Nil, fmt.Errorf("approvals: %d", resp.StatusCode)
+	}
+	var out protocol.ApprovalResp
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return uuid.Nil, err
+	}
+	return out.ApprovalID, nil
+}
