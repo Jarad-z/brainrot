@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/gorilla/websocket"
@@ -24,6 +25,9 @@ func (h *BrowserWSHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	// Use a fresh context: r.Context() is canceled the instant Serve returns,
+	// which would kill the WebSocket pumps. The pumps watch their own conn
+	// for close instead.
 	c := realtime.NewClient(user.ID, conn, h.Hub)
-	go c.Run(r.Context())
+	go c.Run(context.Background())
 }
