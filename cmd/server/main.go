@@ -61,6 +61,8 @@ func main() {
 	runSvc := service.NewRun(pool, q).WithBus(bus)
 	artSvc := service.NewArtifact(pool, q, bs).WithBus(bus)
 	apSvc := service.NewApproval(pool, q).WithBus(bus).WithNotifier(&notifier)
+	sweeper := service.NewSweeper(pool, q, bus, &notifier, apSvc)
+	go sweeper.Run(ctx)
 
 	deps := Deps{
 		Auth:       service.NewAuth(pool, q),
