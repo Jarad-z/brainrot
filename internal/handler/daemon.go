@@ -63,3 +63,19 @@ func (h *DaemonHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+type claimReq struct {
+	Max int32 `json:"max"`
+}
+
+func (h *DaemonHandler) Claim(w http.ResponseWriter, r *http.Request) {
+	id, _ := middleware.RuntimeFromCtx(r.Context())
+	var req claimReq
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	tasks, err := h.Svc.ClaimTasks(r.Context(), id.ID, req.Max)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+}

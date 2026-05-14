@@ -76,6 +76,7 @@ func newRouter(d Deps) *chi.Mux {
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequireRuntime(d.Runtime))
 			r.Post("/heartbeat", dh.Heartbeat)
+			r.Post("/claim", dh.Claim)
 		})
 	})
 	return r
