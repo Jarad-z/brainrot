@@ -71,7 +71,7 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 	c.stdin = stdin
 	c.mu.Unlock()
 
-	go c.stderrTail.ReadFrom(stderr)
+	go c.stderrTail.Consume(stderr)
 
 	go func() {
 		defer func() {

@@ -13,7 +13,7 @@ type StderrTail struct {
 
 func NewStderrTail(cap int) *StderrTail { return &StderrTail{cap: cap} }
 
-func (t *StderrTail) ReadFrom(r io.Reader) {
+func (t *StderrTail) Consume(r io.Reader) {
 	chunk := make([]byte, 4096)
 	for {
 		n, err := r.Read(chunk)
