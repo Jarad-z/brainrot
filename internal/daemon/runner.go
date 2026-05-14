@@ -50,7 +50,10 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 			"payload": string(ev.Payload),
 		}}
 		if e := d.Client.ReportMessage(ctx, t.RunID, mr); e != nil {
-			log.Printf("report message run=%s: %v", t.RunID, e)
+			log.Printf("report message run=%s: %v (writing to dead-letter)", t.RunID, e)
+			if d.DeadLetter != nil {
+				_ = d.DeadLetter.Write(t.RunID, mr)
+			}
 		}
 	})
 
