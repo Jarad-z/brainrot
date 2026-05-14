@@ -1,0 +1,70 @@
+//go:build integration
+
+package service_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/zhangtema/brainrot/internal/service"
+	"github.com/zhangtema/brainrot/internal/testdb"
+	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
+)
+
+func TestWorkspace_CreateMakesOwnerMember(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	auth := service.NewAuth(pool, q)
+	ws := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	u, err := auth.Register(ctx, "owner@example.com", "Owner", "pw1234567")
+	require.NoError(t, err)
+	w, err := ws.Create(ctx, u.ID, "Acme", "acme")
+	require.NoError(t, err)
+
+	role, err := ws.RoleFor(ctx, w.ID, u.ID)
+	require.NoError(t, err)
+	require.Equal(t, service.RoleOwner, role)
+}
+
+func TestWorkspace_RBAC_NonOwnerCannotPromote(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	auth := service.NewAuth(pool, q)
+	ws := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	owner, _ := auth.Register(ctx, "o@example.com", "O", "pw1234567")
+	viewer, _ := auth.Register(ctx, "v@example.com", "V", "pw1234567")
+	w, _ := ws.Create(ctx, owner.ID, "Acme", "acme2")
+
+	require.NoError(t, ws.AddMember(ctx, w.ID, owner.ID, viewer.ID, service.RoleViewer))
+
+	// Owner can promote viewer to editor
+	require.NoError(t, ws.UpdateMemberRole(ctx, w.ID, viewer.ID, owner.ID, service.RoleEditor))
+
+	// Non-member (third party) cannot perform any role change
+	thirdParty, _ := auth.Register(ctx, "t@example.com", "T", "pw1234567")
+	err := ws.UpdateMemberRole(ctx, w.ID, owner.ID, thirdParty.ID, service.RoleViewer)
+	require.ErrorIs(t, err, service.ErrForbidden)
+}
+
+func TestWorkspace_ListForUser(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	auth := service.NewAuth(pool, q)
+	ws := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	u, _ := auth.Register(ctx, "u@example.com", "U", "pw1234567")
+	_, err := ws.Create(ctx, u.ID, "First", "first")
+	require.NoError(t, err)
+	_, err = ws.Create(ctx, u.ID, "Second", "second")
+	require.NoError(t, err)
+
+	list, err := ws.ListForUser(ctx, u.ID)
+	require.NoError(t, err)
+	require.Len(t, list, 2)
+}

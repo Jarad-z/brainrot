@@ -11,13 +11,21 @@ import (
 )
 
 type Querier interface {
+	AddMember(ctx context.Context, arg AddMemberParams) error
 	CreateSession(ctx context.Context, arg CreateSessionParams) (UserSession, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (AppUser, error)
+	CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams) (Workspace, error)
 	DeleteExpiredSessions(ctx context.Context) error
+	DeleteMember(ctx context.Context, arg DeleteMemberParams) error
 	DeleteSession(ctx context.Context, tokenHash string) error
+	GetMemberRole(ctx context.Context, arg GetMemberRoleParams) (string, error)
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (GetSessionByTokenHashRow, error)
 	GetUserByEmail(ctx context.Context, email string) (AppUser, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (AppUser, error)
+	GetWorkspaceWithRole(ctx context.Context, arg GetWorkspaceWithRoleParams) (GetWorkspaceWithRoleRow, error)
+	ListMembers(ctx context.Context, workspaceID uuid.UUID) ([]ListMembersRow, error)
+	ListWorkspacesForUser(ctx context.Context, userID uuid.UUID) ([]Workspace, error)
+	UpdateMemberRole(ctx context.Context, arg UpdateMemberRoleParams) error
 }
 
 var _ Querier = (*Queries)(nil)

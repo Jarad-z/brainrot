@@ -29,10 +29,10 @@ type User struct {
 
 type Auth struct {
 	pool *pgxpool.Pool
-	q    dbgen.Querier
+	q    *dbgen.Queries
 }
 
-func NewAuth(pool *pgxpool.Pool, q dbgen.Querier) *Auth {
+func NewAuth(pool *pgxpool.Pool, q *dbgen.Queries) *Auth {
 	return &Auth{pool: pool, q: q}
 }
 

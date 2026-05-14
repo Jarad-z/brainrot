@@ -1,0 +1,123 @@
+package service
+
+import (
+	"context"
+	"errors"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
+)
+
+var (
+	ErrForbidden  = errors.New("rbac: forbidden")
+	ErrNotMember  = errors.New("rbac: not a member of this workspace")
+	ErrInvalidArg = errors.New("invalid argument")
+)
+
+const (
+	RoleOwner  = "owner"
+	RoleEditor = "editor"
+	RoleViewer = "viewer"
+)
+
+type Workspace struct {
+	pool *pgxpool.Pool
+	q    *dbgen.Queries
+}
+
+func NewWorkspace(pool *pgxpool.Pool, q *dbgen.Queries) *Workspace {
+	return &Workspace{pool: pool, q: q}
+}
+
+// Create inserts a workspace and adds creator as owner. Atomic.
+func (s *Workspace) Create(ctx context.Context, creator uuid.UUID, name, slug string) (dbgen.Workspace, error) {
+	if name == "" || slug == "" {
+		return dbgen.Workspace{}, ErrInvalidArg
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return dbgen.Workspace{}, err
+	}
+	defer tx.Rollback(ctx)
+	qtx := s.q.WithTx(tx)
+	w, err := qtx.CreateWorkspace(ctx, dbgen.CreateWorkspaceParams{
+		Name: name, Slug: slug, OwnerID: creator,
+	})
+	if err != nil {
+		if isUniqueViolation(err) {
+			return dbgen.Workspace{}, errors.New("workspace slug already taken")
+		}
+		return dbgen.Workspace{}, err
+	}
+	if err := qtx.AddMember(ctx, dbgen.AddMemberParams{
+		WorkspaceID: w.ID, UserID: creator, Role: RoleOwner,
+	}); err != nil {
+		return dbgen.Workspace{}, err
+	}
+	return w, tx.Commit(ctx)
+}
+
+// RoleFor returns the role of userID in wsID, or ErrNotMember.
+func (s *Workspace) RoleFor(ctx context.Context, wsID, userID uuid.UUID) (string, error) {
+	role, err := s.q.GetMemberRole(ctx, dbgen.GetMemberRoleParams{
+		WorkspaceID: wsID, UserID: userID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrNotMember
+		}
+		return "", err
+	}
+	return role, nil
+}
+
+// requireRole returns ErrForbidden unless caller has any of allowed roles.
+func (s *Workspace) requireRole(ctx context.Context, wsID, caller uuid.UUID, allowed ...string) error {
+	r, err := s.RoleFor(ctx, wsID, caller)
+	if err != nil {
+		return ErrForbidden
+	}
+	for _, a := range allowed {
+		if r == a {
+			return nil
+		}
+	}
+	return ErrForbidden
+}
+
+func (s *Workspace) AddMember(ctx context.Context, wsID, caller, target uuid.UUID, role string) error {
+	if err := s.requireRole(ctx, wsID, caller, RoleOwner); err != nil {
+		return err
+	}
+	if role != RoleOwner && role != RoleEditor && role != RoleViewer {
+		return ErrInvalidArg
+	}
+	return s.q.AddMember(ctx, dbgen.AddMemberParams{
+		WorkspaceID: wsID, UserID: target, Role: role,
+	})
+}
+
+func (s *Workspace) UpdateMemberRole(ctx context.Context, wsID, target, caller uuid.UUID, newRole string) error {
+	if err := s.requireRole(ctx, wsID, caller, RoleOwner); err != nil {
+		return err
+	}
+	return s.q.UpdateMemberRole(ctx, dbgen.UpdateMemberRoleParams{
+		WorkspaceID: wsID, UserID: target, Role: newRole,
+	})
+}
+
+func (s *Workspace) RemoveMember(ctx context.Context, wsID, target, caller uuid.UUID) error {
+	if err := s.requireRole(ctx, wsID, caller, RoleOwner); err != nil {
+		return err
+	}
+	return s.q.DeleteMember(ctx, dbgen.DeleteMemberParams{
+		WorkspaceID: wsID, UserID: target,
+	})
+}
+
+// ListForUser returns all workspaces the given user is a member of.
+func (s *Workspace) ListForUser(ctx context.Context, userID uuid.UUID) ([]dbgen.Workspace, error) {
+	return s.q.ListWorkspacesForUser(ctx, userID)
+}
