@@ -26,6 +26,20 @@ type createAgentReq struct {
 	MCPConfig    map[string]any    `json:"mcp_config"`
 }
 
+func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
+	wsID, err := uuid.Parse(chi.URLParam(r, "ws_id"))
+	if err != nil {
+		http.Error(w, "bad ws_id", http.StatusBadRequest)
+		return
+	}
+	agents, err := h.Svc.ListByWorkspace(r.Context(), wsID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, agents)
+}
+
 func (h *AgentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	wsID, err := uuid.Parse(chi.URLParam(r, "ws_id"))
 	if err != nil {

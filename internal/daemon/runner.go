@@ -18,9 +18,11 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 
 	wd, err := d.prepareWorkdir(t.RunID, t.TaskCardID)
 	if err != nil {
+		log.Printf("handleTask: prepareWorkdir run=%s: %v", t.RunID, err)
 		_ = d.Client.Complete(ctx, t.RunID, protocol.CompleteReq{Status: "failed", Error: err.Error()})
 		return
 	}
+	log.Printf("handleTask: workdir=%s run=%s", wd, t.RunID)
 
 	bt := backend.Task{
 		RunID:        t.RunID.String(),
@@ -66,6 +68,9 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 			status = "failed"
 			errStr = err.Error()
 		}
+		log.Printf("handleTask: execute error run=%s status=%s: %v", t.RunID, status, err)
+	} else {
+		log.Printf("handleTask: execute done run=%s", t.RunID)
 	}
 
 	if files, scanErr := d.scanNewFiles(wd); scanErr == nil {
@@ -80,7 +85,10 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 	if sg, ok := b.(interface{ SessionID() string }); ok {
 		sessionID = sg.SessionID()
 	}
-	_ = d.Client.Complete(ctx, t.RunID, protocol.CompleteReq{Status: status, Error: errStr, SessionID: sessionID})
+	log.Printf("handleTask: completing run=%s status=%s", t.RunID, status)
+	if err := d.Client.Complete(ctx, t.RunID, protocol.CompleteReq{Status: status, Error: errStr, SessionID: sessionID}); err != nil {
+		log.Printf("handleTask: complete API error run=%s: %v", t.RunID, err)
+	}
 }
 
 func (d *Daemon) handlePermissionRequest(ctx context.Context, runID uuid.UUID, ev backend.Event, b backend.Backend) {

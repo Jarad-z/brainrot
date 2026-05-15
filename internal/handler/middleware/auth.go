@@ -21,12 +21,17 @@ const SessionCookieName = "brainrot_session"
 func RequireSession(auth *service.Auth) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			c, err := r.Cookie(SessionCookieName)
-			if err != nil || c.Value == "" {
+			tok := ""
+			if c, err := r.Cookie(SessionCookieName); err == nil && c.Value != "" {
+				tok = c.Value
+			} else if h := r.Header.Get("Authorization"); len(h) > 7 && h[:7] == "Bearer " {
+				tok = h[7:]
+			}
+			if tok == "" {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
-			u, err := auth.ValidateSession(r.Context(), c.Value)
+			u, err := auth.ValidateSession(r.Context(), tok)
 			if err != nil {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return

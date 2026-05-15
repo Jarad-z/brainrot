@@ -3,6 +3,7 @@ package daemonws
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"sync"
 	"time"
 
@@ -41,6 +42,7 @@ func (c *Client) readPump(ctx context.Context) {
 	for {
 		_, data, err := c.conn.ReadMessage()
 		if err != nil {
+			log.Printf("daemonws: readPump closed runtime=%s: %v", c.RuntimeID, err)
 			return
 		}
 		var msg map[string]any
@@ -56,9 +58,11 @@ func (c *Client) writePump(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			log.Printf("daemonws: writePump ctx done runtime=%s", c.RuntimeID)
 			return
 		case b, ok := <-c.outbound:
 			if !ok {
+				log.Printf("daemonws: writePump outbound closed runtime=%s", c.RuntimeID)
 				return
 			}
 			_ = c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))

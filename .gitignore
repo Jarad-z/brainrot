@@ -12,3 +12,10 @@ coverage.html
 Thumbs.db
 configs/*.local.yaml
 .local/
+
+# Local run logs and screenshots
+daemon*_out.txt
+daemon*_err.txt
+server_out.txt
+server_err.txt
+screenshots/

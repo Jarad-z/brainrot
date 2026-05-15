@@ -22,6 +22,17 @@ type appendMsgReq struct {
 	} `json:"content"`
 }
 
+func (h *MessageHandler) List(w http.ResponseWriter, r *http.Request) {
+	cardID, _ := uuid.Parse(chi.URLParam(r, "task_id"))
+	caller := middleware.MustUserID(r.Context())
+	msgs, err := h.Svc.ListByCard(r.Context(), caller, cardID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, msgs)
+}
+
 func (h *MessageHandler) Append(w http.ResponseWriter, r *http.Request) {
 	cardID, _ := uuid.Parse(chi.URLParam(r, "task_id"))
 	var req appendMsgReq

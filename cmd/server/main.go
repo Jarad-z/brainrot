@@ -83,9 +83,8 @@ func main() {
 	}
 
 	srv := &http.Server{
-		Addr:              ":8080",
-		Handler:           newRouter(deps),
-		ReadHeaderTimeout: 10 * time.Second,
+		Addr:    ":8080",
+		Handler: corsWrap(newRouter(deps)),
 	}
 	go func() {
 		log.Printf("server listening on %s", srv.Addr)

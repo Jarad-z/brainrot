@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
@@ -29,6 +31,20 @@ type Deps struct {
 	OnWakeup    func(runtimeID uuid.UUID)
 }
 
+func corsWrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "http://localhost:3000")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func newRouter(d Deps) *chi.Mux {
 	r := chi.NewRouter()
 	r.Use(chimw.Recoverer, chimw.RequestID, chimw.Logger)
@@ -54,6 +70,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Post("/workspaces", wh.Create)
 			r.Post("/workspaces/{ws_id}/members", wh.AddMember)
 			r.Post("/workspaces/{ws_id}/install-tokens", wh.IssueInstallToken)
+			r.Get("/workspaces/{ws_id}/agents", agh.List)
 			r.Post("/workspaces/{ws_id}/agents", agh.Create)
 			r.Post("/workspaces/{ws_id}/projects", ph.Create)
 			r.Get("/workspaces/{ws_id}/projects", ph.List)
@@ -62,6 +79,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Get("/projects/{project_id}/tasks", th.List)
 			r.Patch("/tasks/{task_id}", th.Patch)
 			r.Post("/tasks/{task_id}/cancel-run", th.CancelRun)
+			r.Get("/tasks/{task_id}/messages", mh.List)
 			r.Post("/tasks/{task_id}/messages", mh.Append)
 			r.Post("/projects/{project_id}/assets", asth.Upload)
 			r.Post("/approvals/{approval_id}/decide", aph.Decide)
