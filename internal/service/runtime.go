@@ -177,14 +177,18 @@ func (s *Runtime) ClaimTasks(ctx context.Context, runtimeID uuid.UUID, max int32
 		_ = json.Unmarshal(r.AgentSnapshot, &snap)
 		hist, _ := s.q.ListMessagesByCard(ctx, r.TaskCardID)
 		recent := make([]protocol.HistoryMessage, 0, 20)
+		triggerText := ""
 		for _, m := range hist {
-			if len(recent) >= 20 {
-				break
-			}
 			var c map[string]any
 			_ = json.Unmarshal(m.Content, &c)
 			text, _ := c["text"].(string)
-			recent = append(recent, protocol.HistoryMessage{Role: m.Role, Content: text})
+			if r.TriggerMessageID != nil && m.ID == *r.TriggerMessageID {
+				triggerText = text
+				continue
+			}
+			if len(recent) < 20 {
+				recent = append(recent, protocol.HistoryMessage{Role: m.Role, Content: text})
+			}
 		}
 		sessionID := ""
 		if r.SessionID.Valid {
@@ -195,6 +199,7 @@ func (s *Runtime) ClaimTasks(ctx context.Context, runtimeID uuid.UUID, max int32
 			TaskCardID:    r.TaskCardID,
 			WorkspaceID:   r.WorkspaceID,
 			AgentSnapshot: snap,
+			TriggerText:   triggerText,
 			History:       recent,
 			SessionID:     sessionID,
 		})

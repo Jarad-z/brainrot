@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,7 +50,16 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 
 	cmd := exec.CommandContext(ctx, c.BinaryPath, args...)
 	cmd.Dir = workdir
-	cmd.Env = mergeEnv(os.Environ(), task.CustomEnv)
+	// Isolate the claude subprocess from the daemon operator's ~/.claude so
+	// global plugins, SessionStart hooks, memory, and prior session history
+	// don't leak into agent runs. We copy over .claude/.claude.json (which
+	// carries the CLI's auth credentials) so the subprocess can still talk to
+	// the Anthropic API.
+	isolatedHome := filepath.Join(workdir, ".claude_home")
+	if err := seedIsolatedHome(isolatedHome); err != nil {
+		return err
+	}
+	cmd.Env = mergeEnv(isolateClaudeEnv(os.Environ(), isolatedHome), task.CustomEnv)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -178,5 +189,75 @@ func mergeEnv(base []string, custom map[string]string) []string {
 	for k, v := range custom {
 		out = append(out, k+"="+v)
 	}
+	return out
+}
+
+// seedIsolatedHome creates the per-run scratch HOME and copies the claude CLI
+// auth files from the daemon operator's real HOME, so the subprocess inherits
+// login state but nothing else (no plugins, hooks, memory, or sessions).
+//
+// What we copy:
+//   - $HOME/.claude.json          (CLI state / preferences, NOT the .claude/ dir)
+//   - $HOME/.claude/.credentials.json  (OAuth credentials, if present)
+func seedIsolatedHome(homeDir string) error {
+	if err := os.MkdirAll(filepath.Join(homeDir, ".claude"), 0o755); err != nil {
+		return err
+	}
+	srcHome, err := os.UserHomeDir()
+	if err != nil || srcHome == "" {
+		return nil
+	}
+	copyIfExists(filepath.Join(srcHome, ".claude.json"), filepath.Join(homeDir, ".claude.json"))
+	copyIfExists(filepath.Join(srcHome, ".claude", ".credentials.json"), filepath.Join(homeDir, ".claude", ".credentials.json"))
+	return nil
+}
+
+func copyIfExists(src, dst string) {
+	in, err := os.ReadFile(src)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(dst, in, 0o600)
+}
+
+// isolateClaudeEnv strips env vars that point the claude CLI at the daemon
+// operator's personal config (plugins, hooks, memory, session history) and
+// replaces them with a per-run scratch dir, so each agent run starts from a
+// clean Claude Code state.
+func isolateClaudeEnv(base []string, homeDir string) []string {
+	stripped := map[string]bool{
+		"HOME":              true,
+		"USERPROFILE":       true,
+		"APPDATA":           true,
+		"LOCALAPPDATA":      true,
+		"XDG_CONFIG_HOME":   true,
+		"XDG_DATA_HOME":     true,
+		"XDG_CACHE_HOME":    true,
+		"CLAUDE_CONFIG_DIR": true,
+		"CLAUDE_HOME":       true,
+		"CLAUDE_PLUGIN_ROOT": true,
+	}
+	out := make([]string, 0, len(base)+8)
+	for _, kv := range base {
+		eq := strings.IndexByte(kv, '=')
+		if eq < 0 {
+			out = append(out, kv)
+			continue
+		}
+		if stripped[kv[:eq]] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	out = append(out,
+		"HOME="+homeDir,
+		"USERPROFILE="+homeDir,
+		"APPDATA="+filepath.Join(homeDir, "AppData", "Roaming"),
+		"LOCALAPPDATA="+filepath.Join(homeDir, "AppData", "Local"),
+		"XDG_CONFIG_HOME="+filepath.Join(homeDir, ".config"),
+		"XDG_DATA_HOME="+filepath.Join(homeDir, ".local", "share"),
+		"XDG_CACHE_HOME="+filepath.Join(homeDir, ".cache"),
+		"CLAUDE_CONFIG_DIR="+filepath.Join(homeDir, ".claude"),
+	)
 	return out
 }

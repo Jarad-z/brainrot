@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"log"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -30,9 +31,12 @@ func (h *DaemonWSHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
+		log.Printf("daemon ws: upgrade error runtime=%s: %v", id, err)
 		return
 	}
+	log.Printf("daemon ws: connected runtime=%s", id)
 	c := daemonws.NewClient(id, conn, h.Hub)
+	// Block in the handler so net/http doesn't close the connection.
 	// See [[ws-handler-context]] for why background ctx, not r.Context.
-	go c.Run(context.Background())
+	c.Run(context.Background())
 }
