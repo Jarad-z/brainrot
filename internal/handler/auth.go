@@ -62,9 +62,14 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
-	c, err := r.Cookie(middleware.SessionCookieName)
-	if err == nil {
-		_ = h.Svc.Logout(r.Context(), c.Value)
+	tok := ""
+	if c, err := r.Cookie(middleware.SessionCookieName); err == nil && c.Value != "" {
+		tok = c.Value
+	} else if hdr := r.Header.Get("Authorization"); len(hdr) > 7 && hdr[:7] == "Bearer " {
+		tok = hdr[7:]
+	}
+	if tok != "" {
+		_ = h.Svc.Logout(r.Context(), tok)
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     middleware.SessionCookieName,

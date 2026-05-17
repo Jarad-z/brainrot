@@ -89,3 +89,16 @@ func (c *apiClient) Login(email, name, password string) string {
 	c.t.Fatalf("login response did not set %s cookie", middleware.SessionCookieName)
 	return ""
 }
+
+// pickSessionCookie extracts the brainrot_session cookie value from an HTTP
+// response. Fails the test immediately if the cookie is absent.
+func pickSessionCookie(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	for _, c := range resp.Cookies() {
+		if c.Name == middleware.SessionCookieName {
+			return c.Value
+		}
+	}
+	t.Fatalf("no %s cookie in response", middleware.SessionCookieName)
+	return ""
+}
