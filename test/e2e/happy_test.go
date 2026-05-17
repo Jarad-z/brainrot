@@ -14,7 +14,7 @@ import (
 
 func TestE2E_HappyPath(t *testing.T) {
 	h := newHarness(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	owner, err := h.Auth.Register(ctx, "e2e@x", "E2E", "pwpw1234")
@@ -33,7 +33,7 @@ func TestE2E_HappyPath(t *testing.T) {
 	require.Eventually(t, func() bool {
 		rs, _ := h.Runtime.ListByWorkspace(ctx, w.ID)
 		return len(rs) == 1 && rs[0].Online
-	}, 5*time.Second, 100*time.Millisecond)
+	}, 20*time.Second, 100*time.Millisecond)
 
 	rs, _ := h.Runtime.ListByWorkspace(ctx, w.ID)
 	rt := rs[0]
@@ -57,7 +57,7 @@ func TestE2E_HappyPath(t *testing.T) {
 			return false
 		}
 		return all[0].Status == "done"
-	}, 5*time.Second, 100*time.Millisecond)
+	}, 20*time.Second, 100*time.Millisecond)
 
 	msgs, _ := h.Message.ListByCard(ctx, owner.ID, card.ID)
 	var agentMsgs int

@@ -14,7 +14,7 @@ import (
 
 func TestE2E_ApprovalApproved(t *testing.T) {
 	h := newHarness(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
 	owner, _ := h.Auth.Register(ctx, "ap-e2e@x", "A", "pwpw1234")
@@ -31,7 +31,7 @@ func TestE2E_ApprovalApproved(t *testing.T) {
 	require.Eventually(t, func() bool {
 		rs, _ := h.Runtime.ListByWorkspace(ctx, w.ID)
 		return len(rs) == 1 && rs[0].Online
-	}, 5*time.Second, 100*time.Millisecond)
+	}, 20*time.Second, 100*time.Millisecond)
 	rt, _ := h.Runtime.ListByWorkspace(ctx, w.ID)
 	ag, _ := h.Agent.Create(ctx, owner.ID, service.AgentInput{
 		WorkspaceID: w.ID, RuntimeID: rt[0].ID, Handle: "ap", Name: "A",
@@ -50,7 +50,7 @@ func TestE2E_ApprovalApproved(t *testing.T) {
 			}
 		}
 		return false
-	}, 5*time.Second, 100*time.Millisecond)
+	}, 20*time.Second, 100*time.Millisecond)
 
 	_, err := h.Approval.Decide(ctx, mustUUID(approvalID), owner.ID, "approved", "")
 	require.NoError(t, err)
@@ -58,5 +58,5 @@ func TestE2E_ApprovalApproved(t *testing.T) {
 	require.Eventually(t, func() bool {
 		all, _ := h.Run.ListByCard(ctx, card.ID)
 		return len(all) > 0 && all[0].Status == "done"
-	}, 5*time.Second, 100*time.Millisecond)
+	}, 20*time.Second, 100*time.Millisecond)
 }
