@@ -10,6 +10,6 @@ func hasEnoughDiskSpace(path string) bool {
 	if err := syscall.Statfs(path, &s); err != nil {
 		return true
 	}
-	free := uint64(s.Bavail) * uint64(s.Bsize)
+	free := s.Bavail * uint64(s.Bsize)
 	return free >= minFreeBytes
 }
