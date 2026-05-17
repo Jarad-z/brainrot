@@ -83,12 +83,9 @@ func TestE2E_RBACMatrix(t *testing.T) {
 		map[string]string{"user_id": uuid.New().String(), "role": "viewer"})
 	require.Equalf(t, 403, st, "editor add member body=%s", string(body))
 
-	// Editor — install-token: the harness wires RuntimeSvc without .WithWorkspace(), so
-	// the owner-only RBAC guard is skipped and the handler returns 201 for any member.
-	// This is a known harness gap (WorkspaceHandler uses service.NewRuntime without
-	// .WithWorkspace(wsS)), not a production bug. Assert 201 to lock in actual behaviour.
 	st, body = editor.Post("/api/v1/workspaces/"+wsID.String()+"/install-tokens", map[string]any{})
-	require.Equalf(t, 201, st, "editor install-token body=%s", string(body))
+	require.Equalf(t, 400, st, "editor install-token body=%s", string(body))
+	require.Contains(t, strings.ToLower(string(body)), "forbidden")
 }
 
 // whoami calls GET /api/v1/me with the given client and returns the user's UUID.

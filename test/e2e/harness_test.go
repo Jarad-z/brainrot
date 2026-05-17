@@ -59,7 +59,7 @@ func newHarness(t *testing.T) *Harness {
 
 	authS := service.NewAuth(pool, q)
 	wsS := service.NewWorkspace(pool, q)
-	rtS := service.NewRuntime(pool, q)
+	rtS := service.NewRuntime(pool, q).WithWorkspace(wsS)
 	agS := service.NewAgent(pool, q, wsS)
 	pjS := service.NewProject(pool, q, wsS)
 	tkS := service.NewTask(pool, q, wsS, pjS).WithBus(bus)
@@ -67,7 +67,7 @@ func newHarness(t *testing.T) *Harness {
 	bsStore, _ := blob.NewLocalFS(t.TempDir())
 	asS := service.NewAsset(pool, q, wsS, pjS, bsStore).WithBus(bus)
 	runS := service.NewRun(pool, q).WithBus(bus)
-	apS := service.NewApproval(pool, q).WithBus(bus).WithNotifier(notifier)
+	apS := service.NewApproval(pool, q).WithBus(bus).WithNotifier(notifier).WithWorkspace(wsS)
 	artS := service.NewArtifact(pool, q, bsStore).WithBus(bus)
 
 	ctx, cancel := context.WithCancel(context.Background())
