@@ -45,6 +45,24 @@ func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, agents)
 }
 
+func (h *AgentHandler) Archive(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "agent_id"))
+	if err != nil {
+		http.Error(w, "bad agent_id", http.StatusBadRequest)
+		return
+	}
+	caller := middleware.MustUserID(r.Context())
+	if err := h.Svc.Archive(r.Context(), id, caller); err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, service.ErrForbidden) {
+			code = http.StatusForbidden
+		}
+		http.Error(w, err.Error(), code)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *AgentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	wsID, err := uuid.Parse(chi.URLParam(r, "ws_id"))
 	if err != nil {

@@ -79,6 +79,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Get("/workspaces/{ws_id}/runtimes", wh.ListRuntimes)
 			r.Get("/workspaces/{ws_id}/agents", agh.List)
 			r.Post("/workspaces/{ws_id}/agents", agh.Create)
+			r.Delete("/agents/{agent_id}", agh.Archive)
 			r.Post("/workspaces/{ws_id}/projects", ph.Create)
 			r.Get("/workspaces/{ws_id}/projects", ph.List)
 			r.Get("/workspaces/{ws_id}/approvals", gh.ListWorkspaceApprovals)

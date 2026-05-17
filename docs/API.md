@@ -129,7 +129,7 @@ POST /api/v1/workspaces/{ws_id}/install-tokens
 GET /api/v1/workspaces/{ws_id}/agents
 ```
 
-- `200` → `Agent[]`（无分页，全量返回；不区分 `archived`，前端自行过滤）。
+- `200` → `Agent[]`（无分页，全量返回；服务端已过滤掉 `archived=true` 的行，前端不会看到归档项）。
 - `403` 不是工作区成员。
 
 ### 注册 agent（即"工作区里的一个 @handle"）
@@ -151,6 +151,17 @@ POST /api/v1/workspaces/{ws_id}/agents
 ```
 
 - `201` → `Agent`。
+
+> ⚠️ 不对称编码：`custom_env` / `custom_args` / `mcp_config` 在**请求体**里是裸 JSON（对象/数组），但在 `Agent` **响应**里是 base64 编码的 jsonb 字符串（见下面对象表）。前端发送时不要 base64，接收时需要 base64 解码。
+
+### 归档 agent
+
+```
+DELETE /api/v1/agents/{agent_id}
+```
+
+- `204` 软删除（`archived=true`），后续 list 接口不再返回该行。
+- `403` 不是工作区 owner / editor。
 
 ---
 
@@ -210,7 +221,7 @@ GET /api/v1/tasks/{task_id}/messages
 GET /api/v1/tasks/{task_id}/messages?before=<RFC3339Nano>&limit=N    // cursor 分页
 ```
 
-- **不带任何参数**：返回 `Message[]`，按 `created_at` **升序**，全量无分页（旧行为，前端兼容）。
+- **不带任何参数**：返回 `Message[]`，按 `created_at` **升序**，全量无分页（旧行为，前端兼容）。⚠️ 长 task 下一次能拉出数千行 message，**生产前端建议始终带 `limit`**。
 - **带 `limit`（推荐，长流场景）**：返回 `{ "messages": Message[], "next_cursor": "<RFC3339Nano>" | "" }`。
   - `messages` 仍按 `created_at` **升序**（直接 append 到聊天流末端）。
   - `next_cursor` 是本批最早一条的 `created_at`；再次请求时作 `before=` 传入；为空 (`""`) 表示已到头。
@@ -393,6 +404,8 @@ Cookie: brainrot_session=...
 | `runtime.online` | `workspace` | daemon 上线 | `runtime_id` |
 | `runtime.offline` | `workspace` | daemon 心跳过期 | `runtime_id` |
 
+> ⚠️ `approval.requested` 事件里的 `tool_input` 是**解码后的 JSON 对象**（直接在 payload 里），而 REST `ApprovalRequest.tool_input` 是 base64 编码的字符串。前端处理 WS 事件时**不要**再 `atob()`。
+
 ### Ping / 重连建议
 
 - 服务端每 45s 发一次 ping，连接保持。
@@ -516,7 +529,7 @@ Cookie: brainrot_session=...
 }
 ```
 
-> 当前没有"列出工作区的 runtime"REST 接口。前端可以从 `runtime.online`/`runtime.offline` WS 事件维护一份本地集合，或后端补一个 `GET /api/v1/workspaces/{ws_id}/runtimes`（待加）。
+> 列出 runtime 的 REST 是 `GET /api/v1/workspaces/{ws_id}/runtimes`（见上文）。WS `runtime.online`/`runtime.offline` 事件用于维护增量。
 
 ---
 
@@ -535,6 +548,7 @@ Cookie: brainrot_session=...
 | `GET /workspaces/{id}/runtimes` | 任意成员（owner/editor/viewer） | `403` | |
 | `GET /workspaces/{id}/agents` | 任意成员 | `403` | |
 | `POST /workspaces/{id}/agents` | `owner` / `editor` | `403` | |
+| `DELETE /agents/{id}` | `owner` / `editor` | `403` | 软删 (archive) |
 | `POST /workspaces/{id}/projects` | `owner` / `editor` | `403` | |
 | `GET /workspaces/{id}/projects` | 任意成员 | `403` | |
 | `GET /workspaces/{id}/approvals` | 任意成员 | `403` | |
@@ -616,6 +630,7 @@ POST   /api/v1/workspaces/{ws_id}/install-tokens
 GET    /api/v1/workspaces/{ws_id}/runtimes
 GET    /api/v1/workspaces/{ws_id}/agents
 POST   /api/v1/workspaces/{ws_id}/agents
+DELETE /api/v1/agents/{agent_id}
 POST   /api/v1/workspaces/{ws_id}/projects
 GET    /api/v1/workspaces/{ws_id}/projects
 GET    /api/v1/workspaces/{ws_id}/approvals

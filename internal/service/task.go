@@ -67,7 +67,9 @@ func (s *Task) SetStatus(ctx context.Context, caller, taskID uuid.UUID, status s
 	if err := s.ws.requireRole(ctx, p.WorkspaceID, caller, RoleOwner, RoleEditor); err != nil {
 		return err
 	}
-	if status != "open" && status != "done" {
+	switch status {
+	case "open", "in_progress", "done", "blocked", "archived":
+	default:
 		return ErrInvalidArg
 	}
 	return s.q.UpdateTaskCardStatus(ctx, dbgen.UpdateTaskCardStatusParams{ID: taskID, Status: status})
