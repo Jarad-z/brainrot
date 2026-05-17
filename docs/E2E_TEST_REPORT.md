@@ -259,10 +259,48 @@ HTTP 客户端：`Post / Get / Patch / Delete`，`WithToken(tok)`，`Login(email
 
 ## 顺带发现并修复的 Bug
 
-### Bug 1：Logout 不认 Bearer token
-**症状：** `RequireSession` middleware 同时支持 cookie 和 `Authorization: Bearer <token>`，但 `Logout` handler 只读 cookie。结果是用 Bearer 的程序化客户端（包括 E2E 测试）**永远没法主动注销自己的 session**。
+### Bug 1：Logout 不认 Bearer token（产品代码修复）
 
-**修复：** 5 行改动，让 Logout 也读 Bearer header（`internal/handler/auth.go`，commit `8fd8fa8`）。
+**位置：** `internal/handler/auth.go` `(*AuthHandler).Logout`
+
+**症状：** `RequireSession` middleware 同时支持 cookie 和 `Authorization: Bearer <token>` 两种认证方式，但 `Logout` handler 只读 cookie。结果是用 Bearer 的程序化客户端（包括 E2E 测试，以及任何 SPA / mobile / CLI 客户端）**永远没法主动注销自己的 session**——session 只能等服务端过期。
+
+**修复前：**
+```go
+func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
+    c, err := r.Cookie(middleware.SessionCookieName)
+    if err == nil {
+        _ = h.Svc.Logout(r.Context(), c.Value)
+    }
+    // ... 清空 cookie ...
+}
+```
+
+**修复后：**
+```go
+func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
+    tok := ""
+    if c, err := r.Cookie(middleware.SessionCookieName); err == nil && c.Value != "" {
+        tok = c.Value
+    } else if hdr := r.Header.Get("Authorization"); len(hdr) > 7 && hdr[:7] == "Bearer " {
+        tok = hdr[7:]
+    }
+    if tok != "" {
+        _ = h.Svc.Logout(r.Context(), tok)
+    }
+    // ... 清空 cookie ...
+}
+```
+
+**改动量：** 5 行有效改动。完全镜像 `internal/handler/middleware/auth.go:25-29` `RequireSession` 已有的 cookie-or-Bearer 模式，保证 Login / RequireSession / Logout 三处认证语义一致。
+
+**影响范围：** 这是产品代码改动，会随分支合并到 main，所有依赖 Bearer token 认证的客户端都能正常注销。
+
+**提交：** `8fd8fa8` — `test(e2e): cover register/login/logout/session revocation`
+
+---
+
+### Bug 2：测试 harness 没 wire RBAC 校验（测试基础设施修复）
 
 ---
 
