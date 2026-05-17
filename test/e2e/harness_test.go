@@ -26,6 +26,17 @@ import (
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
+// daemonHandle wraps a running daemon with its own cancel and the config path
+// so it can be stopped independently and restarted from the same config.
+type daemonHandle struct {
+	D       *daemon.Daemon
+	cfgPath string
+	cancel  context.CancelFunc
+}
+
+// Stop cancels the daemon's context, causing d.Run to return.
+func (h *daemonHandle) Stop() { h.cancel() }
+
 type Harness struct {
 	t          *testing.T
 	Server     *httptest.Server
@@ -45,7 +56,7 @@ type Harness struct {
 	DaemonHub  *daemonws.Hub
 	BlobStore  blob.BlobStore
 	HTTPClient *http.Client
-	Daemons    []*daemon.Daemon
+	Daemons    []*daemonHandle
 	cancel     context.CancelFunc
 }
 
@@ -154,7 +165,7 @@ func newHarness(t *testing.T) *Harness {
 	return h
 }
 
-func (h *Harness) StartDaemon(ctx context.Context, name string, script []backend.Event, registerToken string) *daemon.Daemon {
+func (h *Harness) StartDaemon(ctx context.Context, name string, script []backend.Event, registerToken string) *daemonHandle {
 	cfgPath := h.t.TempDir() + "/daemon.yaml"
 	require.NoError(h.t, daemon.Register(ctx, cfgPath, h.Server.URL, registerToken, name))
 	cfg, err := daemon.LoadConfig(cfgPath)
@@ -170,9 +181,30 @@ func (h *Harness) StartDaemon(ctx context.Context, name string, script []backend
 	factory := func(bt backend.Task) backend.Backend { return fake.New(script) }
 	d, err := daemon.New(cfg, factory)
 	require.NoError(h.t, err)
-	h.Daemons = append(h.Daemons, d)
-	go d.Run(ctx)
-	return d
+	dctx, dcancel := context.WithCancel(ctx)
+	handle := &daemonHandle{D: d, cfgPath: cfgPath, cancel: dcancel}
+	h.Daemons = append(h.Daemons, handle)
+	go d.Run(dctx)
+	return handle
+}
+
+// RestartDaemon loads the saved config from prev and starts a fresh daemon
+// using it. The previous daemon must already be stopped (via prev.Stop()).
+// Returns a new handle backed by the same runtime registration.
+func (h *Harness) RestartDaemon(ctx context.Context, prev *daemonHandle, script []backend.Event) *daemonHandle {
+	cfg, err := daemon.LoadConfig(prev.cfgPath)
+	require.NoError(h.t, err)
+	cfg.PollInterval = 200 * time.Millisecond
+	cfg.HeartbeatInterval = 500 * time.Millisecond
+	cfg.WorkdirRoot = h.t.TempDir() // fresh workdir for the new process
+	factory := func(bt backend.Task) backend.Backend { return fake.New(script) }
+	d, err := daemon.New(cfg, factory)
+	require.NoError(h.t, err)
+	dctx, dcancel := context.WithCancel(ctx)
+	handle := &daemonHandle{D: d, cfgPath: prev.cfgPath, cancel: dcancel}
+	h.Daemons = append(h.Daemons, handle)
+	go d.Run(dctx)
+	return handle
 }
 
 func mustUUID(s string) uuid.UUID {
