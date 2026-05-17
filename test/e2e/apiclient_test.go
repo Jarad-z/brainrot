@@ -50,7 +50,8 @@ func (c *apiClient) doRaw(method, path string, body any) (*http.Response, []byte
 	resp, err := c.hc.Do(req)
 	require.NoError(c.t, err)
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
+	b, err := io.ReadAll(resp.Body)
+	require.NoError(c.t, err)
 	return resp, b
 }
 
@@ -69,10 +70,10 @@ func (c *apiClient) Delete(path string) (int, []byte)          { return c.do("DE
 // Login idempotent across test reruns within the same harness.
 func (c *apiClient) Login(email, name, password string) string {
 	c.t.Helper()
-	st, _ := c.Post("/api/v1/auth/register", map[string]string{
+	st, regBody := c.Post("/api/v1/auth/register", map[string]string{
 		"email": email, "name": name, "password": password,
 	})
-	require.Truef(c.t, st == 201 || st == 409 || st == 400, "register status=%d", st)
+	require.Truef(c.t, st == 201 || st == 409, "register status=%d body=%s", st, string(regBody))
 
 	resp, body := c.doRaw("POST", "/api/v1/auth/login", map[string]string{
 		"email": email, "password": password,
