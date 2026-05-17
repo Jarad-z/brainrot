@@ -166,6 +166,15 @@ func newHarness(t *testing.T) *Harness {
 }
 
 func (h *Harness) StartDaemon(ctx context.Context, name string, script []backend.Event, registerToken string) *daemonHandle {
+	factory := func(bt backend.Task) backend.Backend { return fake.New(script) }
+	return h.StartDaemonWithFactory(ctx, name, factory, registerToken)
+}
+
+// StartDaemonWithFactory is like StartDaemon but accepts an explicit backend
+// factory instead of constructing a fake.Fake from a script. Used by tests
+// that need a backend with non-fake behavior (e.g. returning an error from
+// Execute to drive run.failed).
+func (h *Harness) StartDaemonWithFactory(ctx context.Context, name string, factory func(backend.Task) backend.Backend, registerToken string) *daemonHandle {
 	cfgPath := h.t.TempDir() + "/daemon.yaml"
 	require.NoError(h.t, daemon.Register(ctx, cfgPath, h.Server.URL, registerToken, name))
 	cfg, err := daemon.LoadConfig(cfgPath)
@@ -177,8 +186,6 @@ func (h *Harness) StartDaemon(ctx context.Context, name string, script []backend
 	// <5 GB free on the home volume, which would make the daemon heartbeat
 	// online=false and stall every test that waits for runtime.Online).
 	cfg.WorkdirRoot = h.t.TempDir()
-
-	factory := func(bt backend.Task) backend.Backend { return fake.New(script) }
 	d, err := daemon.New(cfg, factory)
 	require.NoError(h.t, err)
 	dctx, dcancel := context.WithCancel(ctx)
