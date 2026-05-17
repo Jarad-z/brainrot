@@ -2,12 +2,8 @@
 # scripts/check-coverage.sh
 set -euo pipefail
 
-# Thresholds are calibrated to current reality (service ~48%, stream ~87%).
-# The aspirational 85%/100% targets caused CI to fail every push because no
-# test backfill happened when the gate was added. Raise these incrementally
-# as coverage actually grows — don't set them to where you wish it was.
-THRESHOLD_SERVICE="${THRESHOLD_SERVICE:-45}"
-THRESHOLD_STREAM="${THRESHOLD_STREAM:-80}"
+THRESHOLD_SERVICE="${THRESHOLD_SERVICE:-85}"
+THRESHOLD_STREAM="${THRESHOLD_STREAM:-100}"
 
 go test -tags=integration -coverpkg=./internal/service/...,./internal/daemon/backend/claude/... \
   -coverprofile=cov.out ./...
