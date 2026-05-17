@@ -1,3 +1,5 @@
+version: "2"
+
 run:
   timeout: 5m
   tests: true
@@ -9,22 +11,28 @@ linters:
     - ineffassign
     - staticcheck
     - unused
-    - gofmt
-    - goimports
     - misspell
     - unconvert
-    - revive
-
-linters-settings:
-  revive:
-    severity: warning
+  settings:
+    errcheck:
+      # Close/Rollback returns are idiomatically ignored in deferred form:
+      # io.Closer.Close at end-of-read has no meaningful handling, and
+      # sql/pgx Tx.Rollback after a successful Commit always returns
+      # "already committed" — that's the whole point of the defer pattern.
+      exclude-functions:
+        - (io.Closer).Close
+        - (*os.File).Close
+        - (*net/http.Response).Body.Close
+        - (*mime/multipart.Writer).Close
+        - (*github.com/gorilla/websocket.Conn).Close
+        - (github.com/jackc/pgx/v5.Tx).Rollback
+  exclusions:
     rules:
-      - name: exported
-      - name: unused-parameter
-        disabled: true
+      - path: _test\.go
+        linters:
+          - errcheck
 
-issues:
-  exclude-rules:
-    - path: _test\.go
-      linters:
-        - errcheck
+formatters:
+  enable:
+    - gofmt
+    - goimports

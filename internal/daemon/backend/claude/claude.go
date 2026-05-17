@@ -226,15 +226,15 @@ func copyIfExists(src, dst string) {
 // clean Claude Code state.
 func isolateClaudeEnv(base []string, homeDir string) []string {
 	stripped := map[string]bool{
-		"HOME":              true,
-		"USERPROFILE":       true,
-		"APPDATA":           true,
-		"LOCALAPPDATA":      true,
-		"XDG_CONFIG_HOME":   true,
-		"XDG_DATA_HOME":     true,
-		"XDG_CACHE_HOME":    true,
-		"CLAUDE_CONFIG_DIR": true,
-		"CLAUDE_HOME":       true,
+		"HOME":               true,
+		"USERPROFILE":        true,
+		"APPDATA":            true,
+		"LOCALAPPDATA":       true,
+		"XDG_CONFIG_HOME":    true,
+		"XDG_DATA_HOME":      true,
+		"XDG_CACHE_HOME":     true,
+		"CLAUDE_CONFIG_DIR":  true,
+		"CLAUDE_HOME":        true,
 		"CLAUDE_PLUGIN_ROOT": true,
 	}
 	out := make([]string, 0, len(base)+8)

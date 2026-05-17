@@ -120,12 +120,12 @@ func (h *GapHandler) ListTaskApprovals(w http.ResponseWriter, r *http.Request) {
 // ApprovalHubItem mirrors the schema in BACKEND_GAPS.md #15.
 type ApprovalHubItem struct {
 	dbgen.ApprovalRequest
-	ProjectID    uuid.UUID `json:"project_id"`
-	ProjectName  string    `json:"project_name"`
-	TaskID       uuid.UUID `json:"task_id"`
-	TaskTitle    string    `json:"task_title"`
-	AgentID      uuid.UUID `json:"agent_id"`
-	AgentHandle  string    `json:"agent_handle"`
+	ProjectID   uuid.UUID `json:"project_id"`
+	ProjectName string    `json:"project_name"`
+	TaskID      uuid.UUID `json:"task_id"`
+	TaskTitle   string    `json:"task_title"`
+	AgentID     uuid.UUID `json:"agent_id"`
+	AgentHandle string    `json:"agent_handle"`
 }
 
 func (h *GapHandler) ListWorkspaceApprovals(w http.ResponseWriter, r *http.Request) {

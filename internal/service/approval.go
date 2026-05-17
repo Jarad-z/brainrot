@@ -32,9 +32,9 @@ func NewApproval(pool *pgxpool.Pool, q *dbgen.Queries) *Approval {
 	return &Approval{pool: pool, q: q}
 }
 
-func (a *Approval) WithBus(b *events.Bus) *Approval              { a.bus = b; return a }
-func (a *Approval) WithNotifier(n *daemonws.Notifier) *Approval  { a.not = n; return a }
-func (a *Approval) WithWorkspace(ws *Workspace) *Approval        { a.ws = ws; return a }
+func (a *Approval) WithBus(b *events.Bus) *Approval             { a.bus = b; return a }
+func (a *Approval) WithNotifier(n *daemonws.Notifier) *Approval { a.not = n; return a }
+func (a *Approval) WithWorkspace(ws *Workspace) *Approval       { a.ws = ws; return a }
 
 func (a *Approval) ListByCard(ctx context.Context, cardID uuid.UUID) ([]dbgen.ApprovalRequest, error) {
 	return a.q.ListApprovalsByCard(ctx, cardID)
@@ -139,7 +139,9 @@ func (a *Approval) Request(ctx context.Context, runIDStr string, toolName string
 
 // Decide records the decision and notifies the daemon.
 func (a *Approval) Decide(ctx context.Context, approvalID, decider uuid.UUID, decision, note string) (dbgen.ApprovalRequest, error) {
-	if decision != "approved" && decision != "denied" {
+	switch decision {
+	case "approved", "denied", "approved_with_edits":
+	default:
 		return dbgen.ApprovalRequest{}, ErrInvalidArg
 	}
 	// Resolve approval → task → project → workspace and require decider is at

@@ -19,11 +19,11 @@ var dangerArgs = map[string]struct{}{
 var allowedEnvPrefixes = []string{"ANTHROPIC_", "MCP_", "CLAUDE_"}
 
 var bannedEnvKeys = map[string]struct{}{
-	"PATH":             {},
-	"HOME":             {},
-	"USER":             {},
-	"LD_PRELOAD":       {},
-	"LD_LIBRARY_PATH":  {},
+	"PATH":              {},
+	"HOME":              {},
+	"USER":              {},
+	"LD_PRELOAD":        {},
+	"LD_LIBRARY_PATH":   {},
 	"DYLD_LIBRARY_PATH": {},
 }
 
