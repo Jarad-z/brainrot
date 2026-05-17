@@ -87,24 +87,33 @@ SELECT t.id, t.project_id, t.title, t.summary, t.status, t.sort_order, t.created
          SELECT 1 FROM agent_task_queue q
          WHERE q.task_card_id = t.id
            AND q.status IN ('pending','claimed','running','awaiting_approval')
-       ) AS busy
+       ) AS busy,
+       COALESCE((
+         SELECT array_agg(agent_id)
+           FROM (
+             SELECT DISTINCT q.agent_id
+               FROM agent_task_queue q
+              WHERE q.task_card_id = t.id
+           ) d
+       ), ARRAY[]::uuid[]) AS agents
 FROM task_card t
 WHERE t.project_id = $1
 ORDER BY t.sort_order, t.created_at
 `
 
 type ListTaskCardsByProjectRow struct {
-	ID        uuid.UUID  `json:"id"`
-	ProjectID uuid.UUID  `json:"project_id"`
-	Title     string     `json:"title"`
-	Summary   string     `json:"summary"`
-	Status    string     `json:"status"`
-	SortOrder float64    `json:"sort_order"`
-	CreatedBy uuid.UUID  `json:"created_by"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
-	DoneAt    *time.Time `json:"done_at"`
-	Busy      bool       `json:"busy"`
+	ID        uuid.UUID   `json:"id"`
+	ProjectID uuid.UUID   `json:"project_id"`
+	Title     string      `json:"title"`
+	Summary   string      `json:"summary"`
+	Status    string      `json:"status"`
+	SortOrder float64     `json:"sort_order"`
+	CreatedBy uuid.UUID   `json:"created_by"`
+	CreatedAt time.Time   `json:"created_at"`
+	UpdatedAt time.Time   `json:"updated_at"`
+	DoneAt    *time.Time  `json:"done_at"`
+	Busy      bool        `json:"busy"`
+	Agents    []uuid.UUID `json:"agents"`
 }
 
 func (q *Queries) ListTaskCardsByProject(ctx context.Context, projectID uuid.UUID) ([]ListTaskCardsByProjectRow, error) {
@@ -128,6 +137,7 @@ func (q *Queries) ListTaskCardsByProject(ctx context.Context, projectID uuid.UUI
 			&i.UpdatedAt,
 			&i.DoneAt,
 			&i.Busy,
+			&i.Agents,
 		); err != nil {
 			return nil, err
 		}

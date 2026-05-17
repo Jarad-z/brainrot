@@ -6,6 +6,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zhangtema/brainrot/internal/daemonws"
 	"github.com/zhangtema/brainrot/internal/handler"
 	"github.com/zhangtema/brainrot/internal/handler/middleware"
@@ -14,6 +15,7 @@ import (
 )
 
 type Deps struct {
+	Pool        *pgxpool.Pool
 	Auth        *service.Auth
 	Workspace   *service.Workspace
 	Runtime     *service.Runtime
@@ -58,6 +60,7 @@ func newRouter(d Deps) *chi.Mux {
 	th := &handler.TaskHandler{Svc: d.Task, OnCancel: d.OnCancelRun}
 	mh := &handler.MessageHandler{Svc: d.Message, OnWakeup: d.OnWakeup}
 	asth := &handler.AssetHandler{Svc: d.Asset}
+	gh := &handler.GapHandler{Pool: d.Pool, WS: d.Workspace}
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Post("/auth/register", ah.Register)
@@ -67,20 +70,28 @@ func newRouter(d Deps) *chi.Mux {
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequireSession(d.Auth))
 			r.Get("/me", ah.Me)
+			r.Get("/me/pending-approvals", gh.MyPendingApprovals)
+			r.Get("/workspaces", wh.List)
 			r.Post("/workspaces", wh.Create)
+			r.Get("/workspaces/{ws_id}", wh.Get)
 			r.Post("/workspaces/{ws_id}/members", wh.AddMember)
 			r.Post("/workspaces/{ws_id}/install-tokens", wh.IssueInstallToken)
+			r.Get("/workspaces/{ws_id}/runtimes", wh.ListRuntimes)
 			r.Get("/workspaces/{ws_id}/agents", agh.List)
 			r.Post("/workspaces/{ws_id}/agents", agh.Create)
 			r.Post("/workspaces/{ws_id}/projects", ph.Create)
 			r.Get("/workspaces/{ws_id}/projects", ph.List)
+			r.Get("/workspaces/{ws_id}/approvals", gh.ListWorkspaceApprovals)
 			r.Get("/projects/{project_id}", ph.Get)
 			r.Post("/projects/{project_id}/tasks", th.Create)
 			r.Get("/projects/{project_id}/tasks", th.List)
+			r.Get("/projects/{project_id}/assets", asth.List)
 			r.Patch("/tasks/{task_id}", th.Patch)
 			r.Post("/tasks/{task_id}/cancel-run", th.CancelRun)
-			r.Get("/tasks/{task_id}/messages", mh.List)
+			r.Get("/tasks/{task_id}/messages", gh.ListTaskMessagesPaged)
 			r.Post("/tasks/{task_id}/messages", mh.Append)
+			r.Get("/tasks/{task_id}/artifacts", gh.ListTaskArtifacts)
+			r.Get("/tasks/{task_id}/approvals", gh.ListTaskApprovals)
 			r.Post("/projects/{project_id}/assets", asth.Upload)
 			r.Post("/approvals/{approval_id}/decide", aph.Decide)
 		})

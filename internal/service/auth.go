@@ -20,11 +20,12 @@ var (
 
 const sessionTTL = 30 * 24 * time.Hour
 
-// User is the public view of an app_user row.
+// User is the public view of an app_user row. JSON tags are snake_case to
+// match the rest of the API schema (see docs/BACKEND_GAPS.md #3).
 type User struct {
-	ID    uuid.UUID
-	Email string
-	Name  string
+	ID    uuid.UUID `json:"id"`
+	Email string    `json:"email"`
+	Name  string    `json:"name"`
 }
 
 type Auth struct {

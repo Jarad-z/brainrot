@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/zhangtema/brainrot/internal/handler/middleware"
 	"github.com/zhangtema/brainrot/internal/service"
+	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
 type WorkspaceHandler struct {
@@ -20,6 +21,60 @@ type WorkspaceHandler struct {
 type createWorkspaceReq struct {
 	Name string `json:"name"`
 	Slug string `json:"slug"`
+}
+
+func (h *WorkspaceHandler) List(w http.ResponseWriter, r *http.Request) {
+	uid := middleware.MustUserID(r.Context())
+	wss, err := h.Svc.ListForUser(r.Context(), uid)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if wss == nil {
+		wss = []dbgen.Workspace{}
+	}
+	writeJSON(w, http.StatusOK, wss)
+}
+
+func (h *WorkspaceHandler) Get(w http.ResponseWriter, r *http.Request) {
+	wsID, err := uuid.Parse(chi.URLParam(r, "ws_id"))
+	if err != nil {
+		http.Error(w, "bad ws_id", http.StatusBadRequest)
+		return
+	}
+	caller := middleware.MustUserID(r.Context())
+	ws, err := h.Svc.Get(r.Context(), wsID, caller)
+	if err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, service.ErrForbidden) {
+			code = http.StatusForbidden
+		}
+		http.Error(w, err.Error(), code)
+		return
+	}
+	writeJSON(w, http.StatusOK, ws)
+}
+
+func (h *WorkspaceHandler) ListRuntimes(w http.ResponseWriter, r *http.Request) {
+	wsID, err := uuid.Parse(chi.URLParam(r, "ws_id"))
+	if err != nil {
+		http.Error(w, "bad ws_id", http.StatusBadRequest)
+		return
+	}
+	caller := middleware.MustUserID(r.Context())
+	rows, err := h.Svc.ListRuntimes(r.Context(), wsID, caller, h.RuntimeSvc)
+	if err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, service.ErrForbidden) {
+			code = http.StatusForbidden
+		}
+		http.Error(w, err.Error(), code)
+		return
+	}
+	if rows == nil {
+		rows = []dbgen.AgentRuntime{}
+	}
+	writeJSON(w, http.StatusOK, rows)
 }
 
 func (h *WorkspaceHandler) Create(w http.ResponseWriter, r *http.Request) {

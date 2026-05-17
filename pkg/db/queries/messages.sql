@@ -16,6 +16,18 @@ RETURNING *;
 -- name: ListMessagesByCard :many
 SELECT * FROM message WHERE task_card_id = $1 ORDER BY created_at;
 
+-- name: NextSeqForRun :one
+SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq
+  FROM message
+ WHERE task_run_id = $1;
+
+-- name: ListMessagesByCardPaged :many
+SELECT * FROM message
+ WHERE task_card_id = $1
+   AND (sqlc.narg(before_ts)::timestamptz IS NULL OR created_at < sqlc.narg(before_ts)::timestamptz)
+ ORDER BY created_at DESC
+ LIMIT sqlc.arg(lim)::int;
+
 -- name: MarkMessageQueued :exec
 UPDATE message
    SET metadata = jsonb_set(metadata, '{queued}', 'true')

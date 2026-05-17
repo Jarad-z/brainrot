@@ -24,11 +24,16 @@ var (
 type Runtime struct {
 	pool *pgxpool.Pool
 	q    *dbgen.Queries
+	ws   *Workspace // optional; when set, IssueInstallToken enforces owner role
 }
 
 func NewRuntime(pool *pgxpool.Pool, q *dbgen.Queries) *Runtime {
 	return &Runtime{pool: pool, q: q}
 }
+
+// WithWorkspace enables RBAC on IssueInstallToken (owner-only). Wired in
+// production; tests that construct Runtime without it skip the check.
+func (s *Runtime) WithWorkspace(ws *Workspace) *Runtime { s.ws = ws; return s }
 
 // IssueInstallToken creates a single-use install token, returning the
 // plaintext token and its absolute expiry. The token must be transmitted
@@ -36,6 +41,11 @@ func NewRuntime(pool *pgxpool.Pool, q *dbgen.Queries) *Runtime {
 func (s *Runtime) IssueInstallToken(ctx context.Context, wsID, caller uuid.UUID, ttl time.Duration) (string, time.Time, error) {
 	if ttl <= 0 || ttl > 24*time.Hour {
 		return "", time.Time{}, ErrInvalidArg
+	}
+	if s.ws != nil {
+		if err := s.ws.requireRole(ctx, wsID, caller, RoleOwner); err != nil {
+			return "", time.Time{}, err
+		}
 	}
 	tok, err := auth.GenerateInstallToken()
 	if err != nil {

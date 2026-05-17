@@ -32,9 +32,14 @@ func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad ws_id", http.StatusBadRequest)
 		return
 	}
-	agents, err := h.Svc.ListByWorkspace(r.Context(), wsID)
+	caller := middleware.MustUserID(r.Context())
+	agents, err := h.Svc.ListByWorkspace(r.Context(), wsID, caller)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		code := http.StatusInternalServerError
+		if errors.Is(err, service.ErrForbidden) {
+			code = http.StatusForbidden
+		}
+		http.Error(w, err.Error(), code)
 		return
 	}
 	writeJSON(w, http.StatusOK, agents)

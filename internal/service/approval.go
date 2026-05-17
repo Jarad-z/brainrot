@@ -25,20 +25,26 @@ type Approval struct {
 	q    *dbgen.Queries
 	bus  *events.Bus
 	not  *daemonws.Notifier
+	ws   *Workspace // optional; when set, Decide enforces ws membership
 }
 
 func NewApproval(pool *pgxpool.Pool, q *dbgen.Queries) *Approval {
 	return &Approval{pool: pool, q: q}
 }
 
-func (a *Approval) WithBus(b *events.Bus) *Approval         { a.bus = b; return a }
-func (a *Approval) WithNotifier(n *daemonws.Notifier) *Approval { a.not = n; return a }
+func (a *Approval) WithBus(b *events.Bus) *Approval              { a.bus = b; return a }
+func (a *Approval) WithNotifier(n *daemonws.Notifier) *Approval  { a.not = n; return a }
+func (a *Approval) WithWorkspace(ws *Workspace) *Approval        { a.ws = ws; return a }
 
 func (a *Approval) ListByCard(ctx context.Context, cardID uuid.UUID) ([]dbgen.ApprovalRequest, error) {
 	return a.q.ListApprovalsByCard(ctx, cardID)
 }
 
-// Request creates an approval_request and sets the run to awaiting_approval.
+// Request creates an approval_request, inserts a synthetic
+// `permission_request` agent message into the chat stream (so reloads can
+// re-render the approval card from history), sets the run to
+// awaiting_approval, and publishes the WS event. Agent handle is included
+// in both the message payload and the WS event so hub views don't N+1.
 func (a *Approval) Request(ctx context.Context, runIDStr string, toolName string, input map[string]any, ttl time.Duration) (dbgen.ApprovalRequest, error) {
 	runID, err := uuid.Parse(runIDStr)
 	if err != nil {
@@ -48,7 +54,13 @@ func (a *Approval) Request(ctx context.Context, runIDStr string, toolName string
 	if err != nil {
 		return dbgen.ApprovalRequest{}, err
 	}
+	ag, err := a.q.GetAgent(ctx, run.AgentID)
+	if err != nil {
+		return dbgen.ApprovalRequest{}, err
+	}
 	inJSON, _ := json.Marshal(input)
+	expiresAt := time.Now().Add(ttl)
+
 	tx, err := a.pool.Begin(ctx)
 	if err != nil {
 		return dbgen.ApprovalRequest{}, err
@@ -59,7 +71,7 @@ func (a *Approval) Request(ctx context.Context, runIDStr string, toolName string
 	row, err := qtx.CreateApproval(ctx, dbgen.CreateApprovalParams{
 		RunID: runID, TaskCardID: run.TaskCardID,
 		ToolName: toolName, ToolInput: inJSON,
-		ExpiresAt: time.Now().Add(ttl),
+		ExpiresAt: expiresAt,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -67,21 +79,58 @@ func (a *Approval) Request(ctx context.Context, runIDStr string, toolName string
 		}
 		return dbgen.ApprovalRequest{}, err
 	}
+
+	// Compute next seq within the run and insert the synthetic message in
+	// the same tx so reloads see the approval card in the chat stream.
+	var nextSeq int32
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(MAX(seq), 0) + 1 FROM message WHERE task_run_id = $1`,
+		runID,
+	).Scan(&nextSeq); err != nil {
+		return dbgen.ApprovalRequest{}, err
+	}
+	msgPayload := map[string]any{
+		"approval_id":  row.ID,
+		"tool_name":    toolName,
+		"tool_input":   input,
+		"expires_at":   expiresAt,
+		"agent_id":     run.AgentID,
+		"agent_handle": ag.Handle,
+	}
+	msgContent, _ := json.Marshal(map[string]any{
+		"type":    "permission_request",
+		"payload": msgPayload,
+	})
+	authorAgentID := run.AgentID
+	runIDCopy := runID
+	if _, err := qtx.InsertAgentMessage(ctx, dbgen.InsertAgentMessageParams{
+		TaskCardID:    run.TaskCardID,
+		AuthorAgentID: &authorAgentID,
+		Content:       msgContent,
+		TaskRunID:     &runIDCopy,
+		Seq:           pgtype.Int4{Int32: nextSeq, Valid: true},
+	}); err != nil {
+		return dbgen.ApprovalRequest{}, err
+	}
+
 	if err := qtx.SetRunAwaitingApproval(ctx, runID); err != nil {
 		return dbgen.ApprovalRequest{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return dbgen.ApprovalRequest{}, err
 	}
+
 	if a.bus != nil {
 		a.bus.Publish(events.Event{
 			Type: events.ApprovalRequested, Scope: "task", ID: run.TaskCardID,
 			Payload: map[string]any{
-				"approval_id": row.ID,
-				"run_id":      runID,
-				"tool_name":   toolName,
-				"tool_input":  input,
-				"expires_at":  row.ExpiresAt,
+				"approval_id":  row.ID,
+				"run_id":       runID,
+				"tool_name":    toolName,
+				"tool_input":   input,
+				"expires_at":   row.ExpiresAt,
+				"agent_id":     run.AgentID,
+				"agent_handle": ag.Handle,
 			},
 		})
 	}
@@ -92,6 +141,30 @@ func (a *Approval) Request(ctx context.Context, runIDStr string, toolName string
 func (a *Approval) Decide(ctx context.Context, approvalID, decider uuid.UUID, decision, note string) (dbgen.ApprovalRequest, error) {
 	if decision != "approved" && decision != "denied" {
 		return dbgen.ApprovalRequest{}, ErrInvalidArg
+	}
+	// Resolve approval → task → project → workspace and require decider is at
+	// least an editor in that workspace. We read uncommitted state outside the
+	// tx because RBAC is idempotent and a stale read here is harmless (the
+	// inner UPDATE-WHERE-status='pending' is still the authoritative gate).
+	if a.ws != nil {
+		ap, err := a.q.GetApproval(ctx, approvalID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return dbgen.ApprovalRequest{}, ErrApprovalNotPending
+			}
+			return dbgen.ApprovalRequest{}, err
+		}
+		card, err := a.q.GetTaskCard(ctx, ap.TaskCardID)
+		if err != nil {
+			return dbgen.ApprovalRequest{}, err
+		}
+		proj, err := a.q.GetProject(ctx, card.ProjectID)
+		if err != nil {
+			return dbgen.ApprovalRequest{}, err
+		}
+		if err := a.ws.requireRole(ctx, proj.WorkspaceID, decider, RoleOwner, RoleEditor); err != nil {
+			return dbgen.ApprovalRequest{}, err
+		}
 	}
 	tx, err := a.pool.Begin(ctx)
 	if err != nil {

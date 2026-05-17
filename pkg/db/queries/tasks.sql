@@ -11,7 +11,15 @@ SELECT t.*,
          SELECT 1 FROM agent_task_queue q
          WHERE q.task_card_id = t.id
            AND q.status IN ('pending','claimed','running','awaiting_approval')
-       ) AS busy
+       ) AS busy,
+       COALESCE((
+         SELECT array_agg(agent_id)
+           FROM (
+             SELECT DISTINCT q.agent_id
+               FROM agent_task_queue q
+              WHERE q.task_card_id = t.id
+           ) d
+       ), ARRAY[]::uuid[]) AS agents
 FROM task_card t
 WHERE t.project_id = $1
 ORDER BY t.sort_order, t.created_at;

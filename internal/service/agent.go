@@ -96,7 +96,15 @@ func (a *Agent) Get(ctx context.Context, agentID uuid.UUID) (dbgen.Agent, error)
 	return a.q.GetAgent(ctx, agentID)
 }
 
-func (a *Agent) ListByWorkspace(ctx context.Context, wsID uuid.UUID) ([]dbgen.Agent, error) {
+// ListByWorkspace returns agents in a workspace. Member-only.
+// caller=uuid.Nil bypasses the role check; this is only used by internal
+// daemons / test fixtures that already operate inside a privileged context.
+func (a *Agent) ListByWorkspace(ctx context.Context, wsID uuid.UUID, caller uuid.UUID) ([]dbgen.Agent, error) {
+	if caller != uuid.Nil {
+		if err := a.ws.requireRole(ctx, wsID, caller, RoleOwner, RoleEditor, RoleViewer); err != nil {
+			return nil, err
+		}
+	}
 	return a.q.ListAgentsByWorkspace(ctx, wsID)
 }
 

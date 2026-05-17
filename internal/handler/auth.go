@@ -56,7 +56,9 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		Secure:   false,
 		SameSite: http.SameSiteLaxMode,
 	})
-	writeJSON(w, http.StatusOK, map[string]string{"token": tok})
+	// Body intentionally empty: token is delivered via HttpOnly cookie only,
+	// never echoed in the response body. See docs/BACKEND_GAPS.md #7.
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {

@@ -121,3 +121,28 @@ func (s *Workspace) RemoveMember(ctx context.Context, wsID, target, caller uuid.
 func (s *Workspace) ListForUser(ctx context.Context, userID uuid.UUID) ([]dbgen.Workspace, error) {
 	return s.q.ListWorkspacesForUser(ctx, userID)
 }
+
+// Get returns a single workspace if the caller is a member; ErrForbidden otherwise.
+func (s *Workspace) Get(ctx context.Context, wsID, caller uuid.UUID) (dbgen.Workspace, error) {
+	row, err := s.q.GetWorkspaceWithRole(ctx, dbgen.GetWorkspaceWithRoleParams{
+		ID: wsID, UserID: caller,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dbgen.Workspace{}, ErrForbidden
+		}
+		return dbgen.Workspace{}, err
+	}
+	return dbgen.Workspace{
+		ID: row.ID, Name: row.Name, Slug: row.Slug,
+		OwnerID: row.OwnerID, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+	}, nil
+}
+
+// ListRuntimes returns daemon runtimes for the workspace if caller is a member.
+func (s *Workspace) ListRuntimes(ctx context.Context, wsID, caller uuid.UUID, rt *Runtime) ([]dbgen.AgentRuntime, error) {
+	if err := s.requireRole(ctx, wsID, caller, RoleOwner, RoleEditor, RoleViewer); err != nil {
+		return nil, err
+	}
+	return rt.ListByWorkspace(ctx, wsID)
+}

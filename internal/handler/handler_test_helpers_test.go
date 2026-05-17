@@ -20,6 +20,7 @@ func buildRouterForTest(auth *service.Auth, ws *service.Workspace) *chi.Mux {
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequireSession(auth))
 			r.Get("/me", ah.Me)
+			r.Get("/workspaces", wh.List)
 			r.Post("/workspaces", wh.Create)
 			r.Post("/workspaces/{ws_id}/members", wh.AddMember)
 		})

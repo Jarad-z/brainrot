@@ -90,6 +90,7 @@ func newHarness(t *testing.T) *Harness {
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequireSession(authS))
 			r.Get("/me", ah.Me)
+			r.Get("/workspaces", wh.List)
 			r.Post("/workspaces", wh.Create)
 			r.Post("/workspaces/{ws_id}/members", wh.AddMember)
 			r.Post("/workspaces/{ws_id}/install-tokens", wh.IssueInstallToken)

@@ -52,7 +52,7 @@ func main() {
 
 	q := dbgen.New(pool)
 	wsSvc := service.NewWorkspace(pool, q)
-	rtSvc := service.NewRuntime(pool, q)
+	rtSvc := service.NewRuntime(pool, q).WithWorkspace(wsSvc)
 	agSvc := service.NewAgent(pool, q, wsSvc)
 	pjSvc := service.NewProject(pool, q, wsSvc)
 	tkSvc := service.NewTask(pool, q, wsSvc, pjSvc).WithBus(bus)
@@ -60,11 +60,12 @@ func main() {
 	asSvc := service.NewAsset(pool, q, wsSvc, pjSvc, bs).WithBus(bus)
 	runSvc := service.NewRun(pool, q).WithBus(bus)
 	artSvc := service.NewArtifact(pool, q, bs).WithBus(bus)
-	apSvc := service.NewApproval(pool, q).WithBus(bus).WithNotifier(&notifier)
+	apSvc := service.NewApproval(pool, q).WithBus(bus).WithNotifier(&notifier).WithWorkspace(wsSvc)
 	sweeper := service.NewSweeper(pool, q, bus, &notifier, apSvc)
 	go sweeper.Run(ctx)
 
 	deps := Deps{
+		Pool:       pool,
 		Auth:       service.NewAuth(pool, q),
 		Workspace:  wsSvc,
 		Runtime:    rtSvc,

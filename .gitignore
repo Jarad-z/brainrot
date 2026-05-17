@@ -19,3 +19,4 @@ daemon*_err.txt
 server_out.txt
 server_err.txt
 screenshots/
+.gstack/
