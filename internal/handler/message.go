@@ -30,7 +30,7 @@ func (h *MessageHandler) List(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, http.StatusOK, msgs)
+	writeJSON(w, http.StatusOK, toMessageViews(msgs))
 }
 
 func (h *MessageHandler) Append(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +57,7 @@ func (h *MessageHandler) Append(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"message": msg,
+		"message": toMessageView(msg),
 		"runs":    runs,
 	})
 }
