@@ -113,7 +113,7 @@ type ListTaskCardsByProjectRow struct {
 	UpdatedAt time.Time   `json:"updated_at"`
 	DoneAt    *time.Time  `json:"done_at"`
 	Busy      bool        `json:"busy"`
-	Agents    interface{} `json:"agents"`
+	Agents    []uuid.UUID `json:"agents"`
 }
 
 func (q *Queries) ListTaskCardsByProject(ctx context.Context, projectID uuid.UUID) ([]ListTaskCardsByProjectRow, error) {
