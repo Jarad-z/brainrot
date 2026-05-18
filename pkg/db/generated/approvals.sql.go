@@ -13,6 +13,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countPendingApprovalsForUser = `-- name: CountPendingApprovalsForUser :one
+SELECT count(*)
+  FROM approval_request ar
+  JOIN task_card tc ON tc.id = ar.task_card_id
+  JOIN project p    ON p.id = tc.project_id
+  JOIN workspace_member m ON m.workspace_id = p.workspace_id
+ WHERE m.user_id = $1
+   AND ar.status = 'pending'
+   AND ar.expires_at > now()
+`
+
+func (q *Queries) CountPendingApprovalsForUser(ctx context.Context, userID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countPendingApprovalsForUser, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createApproval = `-- name: CreateApproval :one
 INSERT INTO approval_request (run_id, task_card_id, tool_name, tool_input, expires_at)
 VALUES ($1,$2,$3,$4,$5)
@@ -139,6 +157,153 @@ func (q *Queries) ListApprovalsByCard(ctx context.Context, taskCardID uuid.UUID)
 			&i.DecisionNote,
 			&i.CreatedAt,
 			&i.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listApprovalsByWorkspace = `-- name: ListApprovalsByWorkspace :many
+SELECT ar.id, ar.run_id, ar.task_card_id, ar.tool_name, ar.tool_input, ar.status, ar.decided_by, ar.decided_at, ar.decision_note, ar.created_at, ar.expires_at, tc.project_id, tc.title AS task_title, p.name AS project_name,
+       r.agent_id, ag.handle AS agent_handle
+  FROM approval_request ar
+  JOIN task_card tc ON tc.id = ar.task_card_id
+  JOIN project p    ON p.id = tc.project_id
+  JOIN agent_task_queue r ON r.id = ar.run_id
+  JOIN agent ag     ON ag.id = r.agent_id
+ WHERE p.workspace_id = $1
+   AND ($2::text = '' OR ar.status = $2::text)
+ ORDER BY ar.created_at DESC
+`
+
+type ListApprovalsByWorkspaceParams struct {
+	WorkspaceID  uuid.UUID `json:"workspace_id"`
+	StatusFilter string    `json:"status_filter"`
+}
+
+type ListApprovalsByWorkspaceRow struct {
+	ID           uuid.UUID   `json:"id"`
+	RunID        uuid.UUID   `json:"run_id"`
+	TaskCardID   uuid.UUID   `json:"task_card_id"`
+	ToolName     string      `json:"tool_name"`
+	ToolInput    []byte      `json:"tool_input"`
+	Status       string      `json:"status"`
+	DecidedBy    *uuid.UUID  `json:"decided_by"`
+	DecidedAt    *time.Time  `json:"decided_at"`
+	DecisionNote pgtype.Text `json:"decision_note"`
+	CreatedAt    time.Time   `json:"created_at"`
+	ExpiresAt    time.Time   `json:"expires_at"`
+	ProjectID    uuid.UUID   `json:"project_id"`
+	TaskTitle    string      `json:"task_title"`
+	ProjectName  string      `json:"project_name"`
+	AgentID      uuid.UUID   `json:"agent_id"`
+	AgentHandle  string      `json:"agent_handle"`
+}
+
+func (q *Queries) ListApprovalsByWorkspace(ctx context.Context, arg ListApprovalsByWorkspaceParams) ([]ListApprovalsByWorkspaceRow, error) {
+	rows, err := q.db.Query(ctx, listApprovalsByWorkspace, arg.WorkspaceID, arg.StatusFilter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListApprovalsByWorkspaceRow{}
+	for rows.Next() {
+		var i ListApprovalsByWorkspaceRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RunID,
+			&i.TaskCardID,
+			&i.ToolName,
+			&i.ToolInput,
+			&i.Status,
+			&i.DecidedBy,
+			&i.DecidedAt,
+			&i.DecisionNote,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.ProjectID,
+			&i.TaskTitle,
+			&i.ProjectName,
+			&i.AgentID,
+			&i.AgentHandle,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPendingApprovalsForUser = `-- name: ListPendingApprovalsForUser :many
+SELECT ar.id, ar.run_id, ar.task_card_id, ar.tool_name, ar.tool_input, ar.status, ar.decided_by, ar.decided_at, ar.decision_note, ar.created_at, ar.expires_at, tc.project_id, tc.title AS task_title, p.name AS project_name,
+       p.workspace_id, r.agent_id, ag.handle AS agent_handle
+  FROM approval_request ar
+  JOIN task_card tc ON tc.id = ar.task_card_id
+  JOIN project p    ON p.id = tc.project_id
+  JOIN workspace_member m ON m.workspace_id = p.workspace_id
+  JOIN agent_task_queue r ON r.id = ar.run_id
+  JOIN agent ag     ON ag.id = r.agent_id
+ WHERE m.user_id = $1
+   AND ar.status = 'pending'
+   AND ar.expires_at > now()
+ ORDER BY ar.created_at DESC
+`
+
+type ListPendingApprovalsForUserRow struct {
+	ID           uuid.UUID   `json:"id"`
+	RunID        uuid.UUID   `json:"run_id"`
+	TaskCardID   uuid.UUID   `json:"task_card_id"`
+	ToolName     string      `json:"tool_name"`
+	ToolInput    []byte      `json:"tool_input"`
+	Status       string      `json:"status"`
+	DecidedBy    *uuid.UUID  `json:"decided_by"`
+	DecidedAt    *time.Time  `json:"decided_at"`
+	DecisionNote pgtype.Text `json:"decision_note"`
+	CreatedAt    time.Time   `json:"created_at"`
+	ExpiresAt    time.Time   `json:"expires_at"`
+	ProjectID    uuid.UUID   `json:"project_id"`
+	TaskTitle    string      `json:"task_title"`
+	ProjectName  string      `json:"project_name"`
+	WorkspaceID  uuid.UUID   `json:"workspace_id"`
+	AgentID      uuid.UUID   `json:"agent_id"`
+	AgentHandle  string      `json:"agent_handle"`
+}
+
+func (q *Queries) ListPendingApprovalsForUser(ctx context.Context, userID uuid.UUID) ([]ListPendingApprovalsForUserRow, error) {
+	rows, err := q.db.Query(ctx, listPendingApprovalsForUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPendingApprovalsForUserRow{}
+	for rows.Next() {
+		var i ListPendingApprovalsForUserRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RunID,
+			&i.TaskCardID,
+			&i.ToolName,
+			&i.ToolInput,
+			&i.Status,
+			&i.DecidedBy,
+			&i.DecidedAt,
+			&i.DecisionNote,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.ProjectID,
+			&i.TaskTitle,
+			&i.ProjectName,
+			&i.WorkspaceID,
+			&i.AgentID,
+			&i.AgentHandle,
 		); err != nil {
 			return nil, err
 		}

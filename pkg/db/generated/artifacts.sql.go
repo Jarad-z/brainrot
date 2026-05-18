@@ -82,6 +82,51 @@ func (q *Queries) InsertArtifact(ctx context.Context, arg InsertArtifactParams) 
 	return i, err
 }
 
+const listArtifactsByCard = `-- name: ListArtifactsByCard :many
+SELECT id, project_id, task_card_id, task_run_id, filename, mime_type, size_bytes, blob_key, sha256, source, excluded, created_at FROM artifact
+ WHERE task_card_id = $1
+   AND ($2::boolean OR excluded = false)
+ ORDER BY created_at DESC
+`
+
+type ListArtifactsByCardParams struct {
+	TaskCardID      *uuid.UUID `json:"task_card_id"`
+	IncludeExcluded bool       `json:"include_excluded"`
+}
+
+func (q *Queries) ListArtifactsByCard(ctx context.Context, arg ListArtifactsByCardParams) ([]Artifact, error) {
+	rows, err := q.db.Query(ctx, listArtifactsByCard, arg.TaskCardID, arg.IncludeExcluded)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Artifact{}
+	for rows.Next() {
+		var i Artifact
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.TaskCardID,
+			&i.TaskRunID,
+			&i.Filename,
+			&i.MimeType,
+			&i.SizeBytes,
+			&i.BlobKey,
+			&i.Sha256,
+			&i.Source,
+			&i.Excluded,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listArtifactsByProject = `-- name: ListArtifactsByProject :many
 SELECT id, project_id, task_card_id, task_run_id, filename, mime_type, size_bytes, blob_key, sha256, source, excluded, created_at FROM artifact WHERE project_id = $1
    AND ($2::boolean OR excluded = false)

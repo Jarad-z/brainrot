@@ -88,6 +88,22 @@ func (q *Queries) ClaimPendingTasks(ctx context.Context, arg ClaimPendingTasksPa
 	return items, nil
 }
 
+const clearQueuedMessagesForCard = `-- name: ClearQueuedMessagesForCard :exec
+UPDATE message
+   SET metadata = metadata - 'queued'
+ WHERE task_card_id = $1
+   AND role = 'user'
+   AND (metadata->>'queued')::boolean = true
+`
+
+// Strip the `queued` metadata flag from every user message on this card.
+// Used by CancelActiveRun to prevent zombie queued messages from being
+// resurrected by a future Run.Complete -> promoteQueued.
+func (q *Queries) ClearQueuedMessagesForCard(ctx context.Context, taskCardID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearQueuedMessagesForCard, taskCardID)
+	return err
+}
+
 const enqueueTask = `-- name: EnqueueTask :one
 INSERT INTO agent_task_queue
   (workspace_id, task_card_id, agent_id, runtime_id, trigger_message_id, agent_snapshot, session_id)
