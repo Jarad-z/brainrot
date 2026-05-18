@@ -202,7 +202,9 @@ POST /api/v1/tasks/{task_id}/cancel-run
 **`cancel-run` 语义（重要）**：
 
 - **取消范围**：只取消该任务卡当前唯一的活跃 run（`status IN ('pending','claimed','running','awaiting_approval')`）。受 partial unique index `idx_task_queue_card_active` 保证，每张任务卡同一时刻**至多**一条活跃 run，因此不存在"批量取消"语义。
-- **排队消息处理**：被取消的 run 状态记为 `canceled`，**不会**触发自动晋升排队 (`metadata.queued=true`) 的用户消息。换言之：取消之后，排队消息会原地停留，必须等用户**重新 @mention**（或后续显式机制）才会再次入队。⚠️ 这与"自动晋升"直觉不同，前端文案不要承诺"队列会接着跑"。
+- **排队消息清除（同一事务）**：取消操作在同一数据库事务内，把该 card 上所有 `message.metadata.queued=true` 的用户消息的 `queued` 键删掉。这样未来某次成功 run 的 `Complete -> promoteQueued` 不会把被取消那一轮背后的旧排队消息"复活"成新 run。
+- **排队消息处理**：被取消的 run 状态记为 `canceled`，**不会**触发自动晋升排队消息。换言之：取消之后，用户需**重新 @mention** agent 才会再次入队。⚠️ 这与"自动晋升"直觉不同，前端文案不要承诺"队列会接着跑"。
+- **daemon 迟报保护**：daemon 若在收到取消通知前已完成处理并随后上报 `Complete(status='done')`，服务端会识别到 run 已处于终态（`canceled`）并**静默丢弃**该报告，不会把 status 翻回 `done`。
 - **审批联动**：若取消时 run 处于 `awaiting_approval`，对应的 `ApprovalRequest` 行状态**不会**被自动改写（仍是 `pending`），但 daemon 已被通知该 run 终止；sweeper 最终会按 TTL 把它打 `timeout`。
 - **并发幂等性**：多次调用幂等——后续调用 SQL UPDATE 命中 0 行，service 当前会因 `pgx.ErrNoRows` 返回 400。前端遇到这种 400 视作"已被人取消过"处理即可。
 - **WS 通知**：取消完成后通过 daemon 通道触发 `run.completed` (`status="canceled"`)；前端用它来 toast "X 的运行已取消"，**不需要**响应体里带 `run_id`。
