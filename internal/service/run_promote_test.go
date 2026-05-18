@@ -234,6 +234,37 @@ func TestPromoteQueued_CaseC_MultiMention_SerializesAcrossRuns(t *testing.T) {
 	require.Len(t, promoted2, 2)
 }
 
+func TestPromoteQueued_CaseD_ArchivedAgent_ClearsQueuedWithoutRun(t *testing.T) {
+	f := newPromoteFixture(t)
+	ctx := context.Background()
+	writer := f.makeAgent(t, "writer")
+	doomed := f.makeAgent(t, "doomed")
+
+	_, runs1, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@writer go", []string{writer.ID.String()})
+	require.NoError(t, err)
+
+	m2, _, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@doomed bye", []string{doomed.ID.String()})
+	require.NoError(t, err)
+
+	// Archive the mentioned agent before writer finishes; GetAgent will return
+	// pgx.ErrNoRows for archived rows, so promoteQueued treats it as unavailable.
+	require.NoError(t, f.q.ArchiveAgent(ctx, doomed.ID))
+
+	f.markRunDone(t, runs1[0].RunID)
+
+	rows, err := f.q.ListRunsByCard(ctx, f.card.ID)
+	require.NoError(t, err)
+	for _, r := range rows {
+		require.NotEqual(t, doomed.ID, r.AgentID, "no run should be enqueued for archived agent")
+	}
+
+	final, err := f.q.GetMessage(ctx, m2.ID)
+	require.NoError(t, err)
+	var meta map[string]any
+	require.NoError(t, json.Unmarshal(final.Metadata, &meta))
+	require.NotEqual(t, true, meta["queued"], "queued must clear when all mentions are unavailable")
+}
+
 func TestPromoteQueued_CaseE_LegacyMessageFallback_UsesRunAgent(t *testing.T) {
 	f := newPromoteFixture(t)
 	ctx := context.Background()
