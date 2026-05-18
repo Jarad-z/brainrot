@@ -128,17 +128,39 @@ func TestPrepareWorkdir_LockBlocksConcurrent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = d.prepareWorkdir(uuid.New(), cardID, agentID)
-	if err == nil {
-		releaseWorkdirLock(wd1)
-		t.Fatal("second prepareWorkdir on same (card,agent) should fail while first holds the lock")
+
+	// Concurrently attempt a second prepareWorkdir while first holds the lock.
+	// Then release the first lock — the second attempt should succeed within
+	// the prepareWorkdir retry window (default 10s, see workdir.go).
+	type result struct {
+		wd  string
+		err error
 	}
+	done := make(chan result, 1)
+	go func() {
+		wd2, err := d.prepareWorkdir(uuid.New(), cardID, agentID)
+		done <- result{wd: wd2, err: err}
+	}()
+
+	// Give the goroutine a moment to try once and be blocked in the retry loop.
+	time.Sleep(300 * time.Millisecond)
+	select {
+	case r := <-done:
+		t.Fatalf("second prepareWorkdir returned before first lock released: wd=%s err=%v", r.wd, r.err)
+	default:
+	}
+
 	releaseWorkdirLock(wd1)
-	wd2, err := d.prepareWorkdir(uuid.New(), cardID, agentID)
-	if err != nil {
-		t.Fatalf("after release: %v", err)
+
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("second prepareWorkdir failed after first released: %v", r.err)
+		}
+		releaseWorkdirLock(r.wd)
+	case <-time.After(5 * time.Second):
+		t.Fatal("second prepareWorkdir did not acquire lock within 5s of release")
 	}
-	releaseWorkdirLock(wd2)
 }
 
 func TestScanNewFiles_OnlyDiffSinceSnapshot(t *testing.T) {

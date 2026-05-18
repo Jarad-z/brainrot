@@ -36,9 +36,28 @@ func (d *Daemon) prepareWorkdir(runID, taskCardID, agentID uuid.UUID) (string, e
 	if err := os.MkdirAll(wd, 0o755); err != nil {
 		return "", err
 	}
-	if err := acquireWorkdirLock(wd); err != nil {
-		return "", fmt.Errorf("run %s: workdir busy for (card=%s, agent=%s): %w",
-			runID, cardShort, agentShort, err)
+	// Retry the lock briefly: the prior run on this (card, agent) may have
+	// finished server-side (cancel or done) but still be unwinding its
+	// handleTask on the daemon — between Complete and the deferred lock
+	// release, the server may already have promoted/created the next run
+	// that this daemon then claims. A short retry window absorbs that
+	// race; if it persists, we fail.
+	const (
+		lockTimeout = 10 * time.Second
+		lockBackoff = 100 * time.Millisecond
+	)
+	deadline := time.Now().Add(lockTimeout)
+	var lockErr error
+	for {
+		lockErr = acquireWorkdirLock(wd)
+		if lockErr == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("run %s: workdir busy for (card=%s, agent=%s) after %s: %w",
+				runID, cardShort, agentShort, lockTimeout, lockErr)
+		}
+		time.Sleep(lockBackoff)
 	}
 	inputs := filepath.Join(wd, "inputs")
 	if err := os.RemoveAll(inputs); err != nil {
