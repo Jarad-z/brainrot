@@ -35,8 +35,21 @@ func (h *DaemonWSHandler) Serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("daemon ws: connected runtime=%s", id)
+
+	// Flip online immediately so list endpoints reflect liveness without
+	// waiting for the first heartbeat. Background ctx because r.Context is
+	// canceled when the handler returns. See [[ws-handler-context]].
+	bgctx := context.Background()
+	if err := h.Svc.SetOnline(bgctx, id, true); err != nil {
+		log.Printf("daemon ws: SetOnline(true) runtime=%s: %v", id, err)
+	}
+	defer func() {
+		if err := h.Svc.SetOnline(bgctx, id, false); err != nil {
+			log.Printf("daemon ws: SetOnline(false) runtime=%s: %v", id, err)
+		}
+	}()
+
 	c := daemonws.NewClient(id, conn, h.Hub)
 	// Block in the handler so net/http doesn't close the connection.
-	// See [[ws-handler-context]] for why background ctx, not r.Context.
-	c.Run(context.Background())
+	c.Run(bgctx)
 }

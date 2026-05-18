@@ -118,3 +118,32 @@ func TestE2E_DaemonOfflineThenDrain(t *testing.T) {
 		return len(all) == 1 && all[0].Status == "done"
 	}, 30*time.Second, 200*time.Millisecond, "pending run was not drained after daemon restart")
 }
+
+func TestDaemon_WSDisconnect_FlipsOfflineImmediately(t *testing.T) {
+	h := newHarness(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	owner, err := h.Auth.Register(ctx, "ws-off@x", "O", "pwpw1234")
+	require.NoError(t, err)
+	w, err := h.Workspace.Create(ctx, owner.ID, "W", "ws-off")
+	require.NoError(t, err)
+	tok, _, err := h.Runtime.IssueInstallToken(ctx, w.ID, owner.ID, time.Minute)
+	require.NoError(t, err)
+	d := h.StartDaemon(ctx, "d1", nil, tok)
+	require.NotNil(t, d)
+
+	// Online comes from WS connect now, not heartbeat: should flip in <1s.
+	require.Eventually(t, func() bool {
+		rows, _ := h.Runtime.ListByWorkspace(ctx, w.ID)
+		return len(rows) == 1 && rows[0].Online
+	}, 5*time.Second, 50*time.Millisecond, "runtime did not flip online via WS connect")
+
+	d.Stop()
+
+	// WS disconnect should flip offline immediately (not wait 60s for sweeper).
+	require.Eventually(t, func() bool {
+		rows, _ := h.Runtime.ListByWorkspace(ctx, w.ID)
+		return len(rows) == 1 && !rows[0].Online
+	}, 5*time.Second, 50*time.Millisecond, "runtime did not flip offline on WS disconnect")
+}
