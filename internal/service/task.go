@@ -75,7 +75,9 @@ func (s *Task) SetStatus(ctx context.Context, caller, taskID uuid.UUID, status s
 	return s.q.UpdateTaskCardStatus(ctx, dbgen.UpdateTaskCardStatusParams{ID: taskID, Status: status})
 }
 
-// CancelActiveRun atomically cancels the in-flight run on this card (if any).
+// CancelActiveRun atomically cancels the in-flight run on this card (if any)
+// AND clears the `queued` metadata flag from every user message on the card,
+// so a future successful run does not resurrect them via promoteQueued.
 // Returns the canceled run ID and runtime ID so the caller can notify the daemon.
 func (s *Task) CancelActiveRun(ctx context.Context, caller, taskID uuid.UUID) (runID, runtimeID uuid.UUID, err error) {
 	row, err := s.q.GetTaskCard(ctx, taskID)
@@ -89,8 +91,22 @@ func (s *Task) CancelActiveRun(ctx context.Context, caller, taskID uuid.UUID) (r
 	if err := s.ws.requireRole(ctx, p.WorkspaceID, caller, RoleOwner, RoleEditor); err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
-	r, err := s.q.CancelActiveRunForCard(ctx, taskID)
+
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	defer tx.Rollback(ctx)
+	qtx := s.q.WithTx(tx)
+
+	r, err := qtx.CancelActiveRunForCard(ctx, taskID)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	if err := qtx.ClearQueuedMessagesForCard(ctx, taskID); err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
 	return r.ID, r.RuntimeID, nil
