@@ -77,6 +77,35 @@ func (h *WorkspaceHandler) ListRuntimes(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, rows)
 }
 
+type patchWorkspaceReq struct {
+	Name *string `json:"name"`
+	Slug *string `json:"slug"`
+}
+
+func (h *WorkspaceHandler) Patch(w http.ResponseWriter, r *http.Request) {
+	wsID, err := uuid.Parse(chi.URLParam(r, "ws_id"))
+	if err != nil {
+		http.Error(w, "bad ws_id", http.StatusBadRequest)
+		return
+	}
+	var req patchWorkspaceReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	caller := middleware.MustUserID(r.Context())
+	ws, err := h.Svc.Update(r.Context(), wsID, caller, req.Name, req.Slug)
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, service.ErrForbidden) {
+			code = http.StatusForbidden
+		}
+		http.Error(w, err.Error(), code)
+		return
+	}
+	writeJSON(w, http.StatusOK, ws)
+}
+
 func (h *WorkspaceHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req createWorkspaceReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

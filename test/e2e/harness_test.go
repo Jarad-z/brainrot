@@ -104,6 +104,7 @@ func newHarness(t *testing.T) *Harness {
 			r.Get("/workspaces", wh.List)
 			r.Post("/workspaces", wh.Create)
 			r.Get("/workspaces/{ws_id}", wh.Get)
+			r.Patch("/workspaces/{ws_id}", wh.Patch)
 			r.Post("/workspaces/{ws_id}/members", wh.AddMember)
 			r.Get("/workspaces/{ws_id}/members", (&handler.MemberHandler{Svc: wsS}).List)
 			r.Patch("/workspaces/{ws_id}/members/{user_id}", (&handler.MemberHandler{Svc: wsS}).UpdateRole)

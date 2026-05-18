@@ -215,3 +215,32 @@ func (q *Queries) UpdateMemberRole(ctx context.Context, arg UpdateMemberRolePara
 	_, err := q.db.Exec(ctx, updateMemberRole, arg.WorkspaceID, arg.UserID, arg.Role)
 	return err
 }
+
+const updateWorkspace = `-- name: UpdateWorkspace :one
+UPDATE workspace
+   SET name = COALESCE($2::text, name),
+       slug = COALESCE($3::text, slug),
+       updated_at = now()
+ WHERE id = $1
+RETURNING id, name, slug, owner_id, created_at, updated_at
+`
+
+type UpdateWorkspaceParams struct {
+	ID   uuid.UUID   `json:"id"`
+	Name pgtype.Text `json:"name"`
+	Slug pgtype.Text `json:"slug"`
+}
+
+func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams) (Workspace, error) {
+	row := q.db.QueryRow(ctx, updateWorkspace, arg.ID, arg.Name, arg.Slug)
+	var i Workspace
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Slug,
+		&i.OwnerID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}

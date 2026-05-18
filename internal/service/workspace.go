@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
@@ -169,6 +170,33 @@ func (s *Workspace) Get(ctx context.Context, wsID, caller uuid.UUID) (dbgen.Work
 		ID: row.ID, Name: row.Name, Slug: row.Slug,
 		OwnerID: row.OwnerID, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}, nil
+}
+
+// Update mutates name and/or slug. Owner-only. Passing nil for a field leaves
+// it unchanged. Returns the updated row.
+func (s *Workspace) Update(ctx context.Context, wsID, caller uuid.UUID, name, slug *string) (dbgen.Workspace, error) {
+	if err := s.requireRole(ctx, wsID, caller, RoleOwner); err != nil {
+		return dbgen.Workspace{}, err
+	}
+	var nameArg, slugArg pgtype.Text
+	if name != nil {
+		nameArg = pgtype.Text{String: *name, Valid: true}
+	}
+	if slug != nil {
+		slugArg = pgtype.Text{String: *slug, Valid: true}
+	}
+	row, err := s.q.UpdateWorkspace(ctx, dbgen.UpdateWorkspaceParams{
+		ID:   wsID,
+		Name: nameArg,
+		Slug: slugArg,
+	})
+	if err != nil {
+		if isUniqueViolation(err) {
+			return dbgen.Workspace{}, errors.New("workspace slug already taken")
+		}
+		return dbgen.Workspace{}, err
+	}
+	return row, nil
 }
 
 // ListRuntimes returns daemon runtimes for the workspace if caller is a member.

@@ -94,6 +94,7 @@ type Querier interface {
 	UpdateRuntimeHeartbeat(ctx context.Context, arg UpdateRuntimeHeartbeatParams) error
 	UpdateTaskCardMeta(ctx context.Context, arg UpdateTaskCardMetaParams) error
 	UpdateTaskCardStatus(ctx context.Context, arg UpdateTaskCardStatusParams) error
+	UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams) (Workspace, error)
 }
 
 var _ Querier = (*Queries)(nil)
