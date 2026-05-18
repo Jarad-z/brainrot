@@ -16,6 +16,9 @@ RETURNING *;
 -- name: ListMessagesByCard :many
 SELECT * FROM message WHERE task_card_id = $1 ORDER BY created_at;
 
+-- name: GetMessage :one
+SELECT * FROM message WHERE id = $1;
+
 -- name: NextSeqForRun :one
 SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq
   FROM message
@@ -44,4 +47,13 @@ LIMIT 1;
 -- name: ClearMessageQueued :exec
 UPDATE message
    SET metadata = metadata - 'queued'
+ WHERE id = $1;
+
+-- name: AppendPromotedAgent :exec
+UPDATE message
+   SET metadata = jsonb_set(
+         metadata,
+         '{promoted_agents}',
+         COALESCE(metadata->'promoted_agents', '[]'::jsonb) || to_jsonb(sqlc.arg(agent_id)::text)
+       )
  WHERE id = $1;

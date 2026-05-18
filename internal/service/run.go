@@ -113,17 +113,84 @@ func (s *Run) promoteQueued(ctx context.Context, run dbgen.AgentTaskQueue) {
 	if err != nil {
 		return
 	}
+
+	var c struct {
+		Mentions []string `json:"mentions"`
+	}
+	_ = json.Unmarshal(msg.Content, &c)
+	var m struct {
+		PromotedAgents []string `json:"promoted_agents"`
+	}
+	_ = json.Unmarshal(msg.Metadata, &m)
+
+	promotedSet := map[string]bool{}
+	for _, a := range m.PromotedAgents {
+		promotedSet[a] = true
+	}
+
+	targets := c.Mentions
+	if len(targets) == 0 {
+		// fallback for messages written before mentions were persisted
+		targets = []string{run.AgentID.String()}
+		promotedSet = map[string]bool{}
+	}
+
+	var pickedID uuid.UUID
+	var pickedAgent dbgen.Agent
+	found := false
+	for _, raw := range targets {
+		if promotedSet[raw] {
+			continue
+		}
+		agID, err := uuid.Parse(raw)
+		if err != nil {
+			continue
+		}
+		ag, err := s.q.GetAgent(ctx, agID)
+		if err != nil {
+			continue
+		}
+		if ag.WorkspaceID != run.WorkspaceID {
+			continue
+		}
+		pickedID, pickedAgent, found = agID, ag, true
+		break
+	}
+
+	if !found {
+		_ = s.q.ClearMessageQueued(ctx, msg.ID)
+		return
+	}
+
+	snap, _ := json.Marshal(pickedAgent)
 	triggerID := msg.ID
 	_, err = s.q.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
 		WorkspaceID:      run.WorkspaceID,
 		TaskCardID:       run.TaskCardID,
-		AgentID:          run.AgentID,
-		RuntimeID:        run.RuntimeID,
+		AgentID:          pickedID,
+		RuntimeID:        pickedAgent.RuntimeID,
 		TriggerMessageID: &triggerID,
-		AgentSnapshot:    run.AgentSnapshot,
-		SessionID:        run.SessionID,
+		AgentSnapshot:    snap,
+		SessionID:        resumeSession(ctx, s.q, run.TaskCardID, pickedID),
 	})
-	if err == nil {
+	if err != nil {
+		return
+	}
+
+	_ = s.q.AppendPromotedAgent(ctx, dbgen.AppendPromotedAgentParams{
+		ID:      msg.ID,
+		AgentID: pickedID.String(),
+	})
+
+	promotedSet[pickedID.String()] = true
+	remaining := false
+	for _, raw := range c.Mentions {
+		if !promotedSet[raw] {
+			remaining = true
+			break
+		}
+	}
+	if !remaining {
 		_ = s.q.ClearMessageQueued(ctx, msg.ID)
 	}
 }

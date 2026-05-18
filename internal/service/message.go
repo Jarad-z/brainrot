@@ -77,7 +77,34 @@ func (s *Message) AppendUser(ctx context.Context, caller, cardID uuid.UUID, text
 		return dbgen.Message{}, nil, err
 	}
 
-	contentJSON, _ := json.Marshal(map[string]any{"text": text})
+	// Validate mentions up front so we can persist the canonical list in content.
+	type validated struct {
+		id    uuid.UUID
+		agent dbgen.Agent
+	}
+	var vlist []validated
+	var validatedIDs []string
+	for _, raw := range mentionedAgentIDs {
+		agID, err := uuid.Parse(raw)
+		if err != nil {
+			continue
+		}
+		ag, err := qtx.GetAgent(ctx, agID)
+		if err != nil {
+			continue
+		}
+		if ag.WorkspaceID != proj.WorkspaceID {
+			continue
+		}
+		vlist = append(vlist, validated{id: agID, agent: ag})
+		validatedIDs = append(validatedIDs, agID.String())
+	}
+
+	contentMap := map[string]any{"text": text}
+	if len(validatedIDs) > 0 {
+		contentMap["mentions"] = validatedIDs
+	}
+	contentJSON, _ := json.Marshal(contentMap)
 	metaJSON, _ := json.Marshal(map[string]any{})
 	callerCopy := caller
 	msg, err := qtx.InsertUserMessage(ctx, dbgen.InsertUserMessageParams{
@@ -93,27 +120,16 @@ func (s *Message) AppendUser(ctx context.Context, caller, cardID uuid.UUID, text
 	var runs []EnqueuedRun
 	queuedBehindActive := false
 	msgIDCopy := msg.ID
-	for _, raw := range mentionedAgentIDs {
-		agID, err := uuid.Parse(raw)
-		if err != nil {
-			continue
-		}
-		ag, err := qtx.GetAgent(ctx, agID)
-		if err != nil {
-			continue
-		}
-		if ag.WorkspaceID != proj.WorkspaceID {
-			continue
-		}
-		snap, _ := json.Marshal(ag)
+	for _, v := range vlist {
+		snap, _ := json.Marshal(v.agent)
 		row, err := qtx.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
 			WorkspaceID:      proj.WorkspaceID,
 			TaskCardID:       cardID,
-			AgentID:          agID,
-			RuntimeID:        ag.RuntimeID,
+			AgentID:          v.id,
+			RuntimeID:        v.agent.RuntimeID,
 			TriggerMessageID: &msgIDCopy,
 			AgentSnapshot:    snap,
-			SessionID:        resumeSession(ctx, qtx, cardID, agID),
+			SessionID:        resumeSession(ctx, qtx, cardID, v.id),
 		})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -122,7 +138,13 @@ func (s *Message) AppendUser(ctx context.Context, caller, cardID uuid.UUID, text
 			}
 			return dbgen.Message{}, nil, err
 		}
-		runs = append(runs, EnqueuedRun{RunID: row.ID, AgentID: agID, RuntimeID: ag.RuntimeID})
+		runs = append(runs, EnqueuedRun{RunID: row.ID, AgentID: v.id, RuntimeID: v.agent.RuntimeID})
+		if err := qtx.AppendPromotedAgent(ctx, dbgen.AppendPromotedAgentParams{
+			ID:      msg.ID,
+			AgentID: v.id.String(),
+		}); err != nil {
+			return dbgen.Message{}, nil, err
+		}
 	}
 
 	if queuedBehindActive {
