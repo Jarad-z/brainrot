@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -90,6 +91,107 @@ func TestPrepareWorkdir_LockBlocksConcurrent(t *testing.T) {
 		t.Fatalf("after release: %v", err)
 	}
 	releaseWorkdirLock(wd2)
+}
+
+func TestScanNewFiles_OnlyDiffSinceSnapshot(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	cardID := uuid.New()
+	agentID := uuid.New()
+	wd, err := d.prepareWorkdir(uuid.New(), cardID, agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseWorkdirLock(wd)
+
+	if err := os.WriteFile(filepath.Join(wd, "old.txt"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	before, err := snapshotWorkdir(wd)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Give mtime a chance to differ on filesystems with coarse timestamp
+	// resolution (NTFS is ~100ns but some FS coalesce to 1-2s).
+	time.Sleep(10 * time.Millisecond)
+
+	if err := os.WriteFile(filepath.Join(wd, "new.txt"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wd, "old.txt"), []byte("modified-longer"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := d.scanNewFiles(wd, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, p := range files {
+		got[filepath.Base(p)] = true
+	}
+	if !got["new.txt"] {
+		t.Error("new.txt should be in diff")
+	}
+	if !got["old.txt"] {
+		t.Error("old.txt (modified) should be in diff")
+	}
+}
+
+func TestScanNewFiles_SkipsClaudeHomeAndDotFiles(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	wd, err := d.prepareWorkdir(uuid.New(), uuid.New(), uuid.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseWorkdirLock(wd)
+
+	before, _ := snapshotWorkdir(wd)
+
+	must := []string{
+		filepath.Join(wd, ".claude_home", ".claude", "projects", "sess_xxx.jsonl"),
+		filepath.Join(wd, ".hidden"),
+		filepath.Join(wd, "inputs", "asset.bin"),
+	}
+	for _, p := range must {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(wd, "result.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := d.scanNewFiles(wd, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range files {
+		rel, _ := filepath.Rel(wd, p)
+		rel = filepath.ToSlash(rel)
+		if rel == "result.txt" {
+			continue
+		}
+		// .brainrot_lock is created by acquireWorkdirLock — it MUST be skipped
+		if rel == ".brainrot_lock" {
+			t.Errorf("scanNewFiles must skip .brainrot_lock, got: %s", rel)
+			continue
+		}
+		t.Errorf("scanNewFiles returned excluded path: %s", rel)
+	}
+	hasResult := false
+	for _, p := range files {
+		if filepath.Base(p) == "result.txt" {
+			hasResult = true
+		}
+	}
+	if !hasResult {
+		t.Error("result.txt should be in scan output")
+	}
 }
 
 func TestPrepareWorkdir_InputsAlwaysFresh(t *testing.T) {

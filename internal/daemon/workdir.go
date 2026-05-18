@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -51,25 +52,99 @@ func (d *Daemon) prepareWorkdir(runID, taskCardID, agentID uuid.UUID) (string, e
 	return wd, nil
 }
 
-// scanNewFiles returns all regular files in workdir except those under inputs/.
+// fileFingerprint identifies a file by mtime + size at snapshot time.
+type fileFingerprint struct {
+	Mtime time.Time
+	Size  int64
+}
+
+// WorkdirSnapshot is the set of files present in the workdir at a point in time.
+type WorkdirSnapshot map[string]fileFingerprint
+
+// snapshotWorkdir records mtime+size of every regular file under workdir
+// (subject to the artifact whitelist — see shouldSkipForArtifacts). Used as
+// the "before" baseline so scanNewFiles can compute what THIS run produced
+// or modified.
+func snapshotWorkdir(workdir string) (WorkdirSnapshot, error) {
+	snap := WorkdirSnapshot{}
+	err := filepath.Walk(workdir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if shouldSkipForArtifacts(workdir, path, info) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if info.Mode().IsRegular() {
+			snap[path] = fileFingerprint{Mtime: info.ModTime(), Size: info.Size()}
+		}
+		return nil
+	})
+	return snap, err
+}
+
+// scanNewFiles returns files created or modified since `before`. Only files
+// passing the artifact whitelist (see shouldSkipForArtifacts) are considered.
 //
-// NOTE: Task 4 replaces this with scanNewFiles(workdir, before) using snapshot
-// diff + artifact whitelist. Keeping the original signature here so this commit
-// compiles standalone.
-func (d *Daemon) scanNewFiles(workdir string) ([]string, error) {
+// `before` is the WorkdirSnapshot captured immediately after prepareWorkdir,
+// so per-(card, agent) workdirs that retain files from previous runs do not
+// re-upload them.
+func (d *Daemon) scanNewFiles(workdir string, before WorkdirSnapshot) ([]string, error) {
 	var out []string
 	err := filepath.Walk(workdir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(workdir, path)
-		if strings.HasPrefix(rel, "inputs"+string(os.PathSeparator)) || rel == "inputs" {
+		if shouldSkipForArtifacts(workdir, path, info) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		if info.Mode().IsRegular() {
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		prev, ok := before[path]
+		if !ok {
+			out = append(out, path)
+			return nil
+		}
+		if info.ModTime().After(prev.Mtime) || info.Size() != prev.Size {
 			out = append(out, path)
 		}
 		return nil
 	})
 	return out, err
+}
+
+// shouldSkipForArtifacts returns true for paths that are NOT user-produced
+// artifacts: per-run scratch (inputs/), Claude CLI private state (.claude_home/),
+// the workdir lock file, and any dotfile at the workdir root.
+//
+// Skipping happens at the directory level too — returning true for a directory
+// makes filepath.Walk skip its entire subtree (the caller checks
+// info.IsDir() and returns filepath.SkipDir).
+func shouldSkipForArtifacts(workdir, path string, info os.FileInfo) bool {
+	rel, err := filepath.Rel(workdir, path)
+	if err != nil {
+		return true
+	}
+	if rel == "." {
+		return false
+	}
+	parts := strings.Split(rel, string(os.PathSeparator))
+	top := parts[0]
+	switch top {
+	case "inputs", ".claude_home", ".brainrot_lock":
+		return true
+	}
+	// Defense in depth: skip any dotfile at the workdir root that we haven't
+	// explicitly enumerated (Claude CLI may drop cache files we don't know
+	// about). Subdirectories like "outputs/.keep" are unaffected.
+	if len(parts) == 1 && strings.HasPrefix(top, ".") {
+		return true
+	}
+	return false
 }

@@ -25,6 +25,12 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 	defer releaseWorkdirLock(wd)
 	log.Printf("handleTask: workdir=%s run=%s", wd, t.RunID)
 
+	beforeSnap, snapErr := snapshotWorkdir(wd)
+	if snapErr != nil {
+		log.Printf("handleTask: snapshot workdir run=%s: %v", t.RunID, snapErr)
+		beforeSnap = WorkdirSnapshot{}
+	}
+
 	bt := backend.Task{
 		RunID:        t.RunID.String(),
 		WorkspaceID:  t.WorkspaceID.String(),
@@ -75,7 +81,7 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 		log.Printf("handleTask: execute done run=%s", t.RunID)
 	}
 
-	if files, scanErr := d.scanNewFiles(wd); scanErr == nil {
+	if files, scanErr := d.scanNewFiles(wd, beforeSnap); scanErr == nil {
 		for _, p := range files {
 			if _, e := d.Client.UploadArtifact(ctx, t.RunID, p); e != nil {
 				log.Printf("upload artifact %s: %v", p, e)
