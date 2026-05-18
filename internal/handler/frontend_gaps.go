@@ -35,7 +35,7 @@ func (h *GapHandler) ListTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller := middleware.MustUserID(r.Context())
-	if err := h.assertTaskMember(r, taskID, caller); err != nil {
+	if err := h.AssertTaskMember(r, taskID, caller); err != nil {
 		writeAuthErr(w, err)
 		return
 	}
@@ -81,7 +81,7 @@ func (h *GapHandler) ListTaskApprovals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller := middleware.MustUserID(r.Context())
-	if err := h.assertTaskMember(r, taskID, caller); err != nil {
+	if err := h.AssertTaskMember(r, taskID, caller); err != nil {
 		writeAuthErr(w, err)
 		return
 	}
@@ -262,7 +262,7 @@ func (h *GapHandler) ListTaskMessagesPaged(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	caller := middleware.MustUserID(r.Context())
-	if err := h.assertTaskMember(r, taskID, caller); err != nil {
+	if err := h.AssertTaskMember(r, taskID, caller); err != nil {
 		writeAuthErr(w, err)
 		return
 	}
@@ -369,7 +369,7 @@ func parsePositiveInt(s string) (int, error) {
 
 // assertTaskMember loads the task → project → workspace chain and ensures the
 // caller is at least a viewer. Returns service.ErrForbidden when not a member.
-func (h *GapHandler) assertTaskMember(r *http.Request, taskID, caller uuid.UUID) error {
+func (h *GapHandler) AssertTaskMember(r *http.Request, taskID, caller uuid.UUID) error {
 	var wsID uuid.UUID
 	err := h.Pool.QueryRow(r.Context(), `
 		SELECT p.workspace_id FROM task_card t

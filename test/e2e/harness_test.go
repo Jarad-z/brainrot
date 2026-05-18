@@ -123,6 +123,8 @@ func newHarness(t *testing.T) *Harness {
 			r.Get("/tasks/{task_id}/messages", (&handler.MessageHandler{Svc: msgS}).List)
 			r.Post("/tasks/{task_id}/messages", (&handler.MessageHandler{Svc: msgS, OnWakeup: notifier.Wakeup}).Append)
 			r.Post("/approvals/{approval_id}/decide", (&handler.ApprovalHandler{Svc: apS}).Decide)
+			gh := &handler.GapHandler{Pool: pool, WS: wsS}
+			r.Get("/tasks/{task_id}/runs", (&handler.RunsHandler{Svc: runS, Gap: gh}).List)
 		})
 	})
 	bwsh := &handler.BrowserWSHandler{Hub: rtHub}
