@@ -42,7 +42,7 @@ func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), code)
 		return
 	}
-	writeJSON(w, http.StatusOK, agents)
+	writeJSON(w, http.StatusOK, toAgentViews(agents))
 }
 
 func (h *AgentHandler) Archive(w http.ResponseWriter, r *http.Request) {
@@ -101,5 +101,5 @@ func (h *AgentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), code)
 		return
 	}
-	writeJSON(w, http.StatusCreated, ag)
+	writeJSON(w, http.StatusCreated, toAgentView(ag))
 }
