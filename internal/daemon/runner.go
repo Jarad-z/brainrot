@@ -16,18 +16,35 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 	d.runs.Store(t.RunID, run)
 	defer d.runs.Delete(t.RunID)
 
-	wd, err := d.prepareWorkdir(t.RunID, t.TaskCardID)
+	wd, err := d.prepareWorkdir(ctx, t.RunID, t.TaskCardID, t.AgentSnapshot.ID)
 	if err != nil {
 		log.Printf("handleTask: prepareWorkdir run=%s: %v", t.RunID, err)
 		_ = d.Client.Complete(ctx, t.RunID, protocol.CompleteReq{Status: "failed", Error: err.Error()})
 		return
 	}
+	// The lock is normally released explicitly just before Complete() so the
+	// server can promote a queued run on the same (card, agent) immediately
+	// without colliding with this run's still-held lock. This deferred release
+	// is a safety net for panics / early returns before the explicit release.
+	lockReleased := false
+	defer func() {
+		if !lockReleased {
+			releaseWorkdirLock(wd)
+		}
+	}()
 	log.Printf("handleTask: workdir=%s run=%s", wd, t.RunID)
+
+	beforeSnap, snapErr := snapshotWorkdir(wd)
+	if snapErr != nil {
+		log.Printf("handleTask: snapshot workdir run=%s: %v", t.RunID, snapErr)
+		beforeSnap = WorkdirSnapshot{}
+	}
 
 	bt := backend.Task{
 		RunID:        t.RunID.String(),
 		WorkspaceID:  t.WorkspaceID.String(),
 		TaskCardID:   t.TaskCardID.String(),
+		AgentID:      t.AgentSnapshot.ID.String(),
 		AgentHandle:  t.AgentSnapshot.Handle,
 		AgentName:    t.AgentSnapshot.Name,
 		Instructions: t.AgentSnapshot.Instructions,
@@ -73,7 +90,7 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 		log.Printf("handleTask: execute done run=%s", t.RunID)
 	}
 
-	if files, scanErr := d.scanNewFiles(wd); scanErr == nil {
+	if files, scanErr := d.scanNewFiles(wd, beforeSnap); scanErr == nil {
 		for _, p := range files {
 			if _, e := d.Client.UploadArtifact(ctx, t.RunID, p); e != nil {
 				log.Printf("upload artifact %s: %v", p, e)
@@ -85,6 +102,13 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 	if sg, ok := b.(interface{ SessionID() string }); ok {
 		sessionID = sg.SessionID()
 	}
+	// Release the lock BEFORE notifying the server of completion. Otherwise
+	// the server can promote a queued run on the same (card, agent) and the
+	// daemon's next poll claims it before this handleTask returns — at which
+	// point the new run hits a still-held workdir lock and fails to start.
+	releaseWorkdirLock(wd)
+	lockReleased = true
+
 	log.Printf("handleTask: completing run=%s status=%s", t.RunID, status)
 	if err := d.Client.Complete(ctx, t.RunID, protocol.CompleteReq{Status: status, Error: errStr, SessionID: sessionID}); err != nil {
 		log.Printf("handleTask: complete API error run=%s: %v", t.RunID, err)

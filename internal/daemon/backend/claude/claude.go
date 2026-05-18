@@ -192,13 +192,25 @@ func mergeEnv(base []string, custom map[string]string) []string {
 	return out
 }
 
-// seedIsolatedHome creates the per-run scratch HOME and copies the claude CLI
-// auth files from the daemon operator's real HOME, so the subprocess inherits
-// login state but nothing else (no plugins, hooks, memory, or sessions).
+// seedIsolatedHome creates the per-(card, agent) scratch HOME and copies the
+// claude CLI auth files from the daemon operator's real HOME, so the subprocess
+// inherits login state but nothing else (no plugins, hooks, memory).
 //
 // What we copy:
 //   - $HOME/.claude.json          (CLI state / preferences, NOT the .claude/ dir)
 //   - $HOME/.claude/.credentials.json  (OAuth credentials, if present)
+//
+// What we DELIBERATELY DO NOT copy:
+//   - $HOME/.claude/projects/     ← session jsonl directory. Leaving it absent
+//     means Claude CLI builds up its OWN session history under this isolated
+//     HOME, which is exactly what we want: same (card, agent) reuses workdir +
+//     HOME across runs, so the jsonl persists locally and --resume works.
+//   - $HOME/.claude/plugins/, hooks, etc.
+//
+// This function is idempotent: calling it on a HOME that already has
+// .claude.json and .credentials.json from a previous run is safe — they get
+// overwritten with the operator's current versions, so credential refreshes
+// propagate on the next run.
 func seedIsolatedHome(homeDir string) error {
 	if err := os.MkdirAll(filepath.Join(homeDir, ".claude"), 0o755); err != nil {
 		return err

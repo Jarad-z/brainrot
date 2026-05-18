@@ -9,6 +9,16 @@ import (
 	"time"
 )
 
+// gcLoop periodically cleans up old per-(card, agent) workdirs.
+//
+// Current policy: LRU + retention window. Keep the 50 most-recently-used
+// (card, agent) dirs unconditionally; remove the rest if their mtime is older
+// than WorkdirRetention.
+//
+// TODO: extend to drop dirs whose (card, agent) was deleted in the server's
+// DB. Requires either a server endpoint (POST /api/daemon/alive-card-agents)
+// or a server→daemon notification on workspace/card/agent deletion. Tracked
+// in docs/per-card-workdir-proposal.md §3.5.
 func (d *Daemon) gcLoop(ctx context.Context) {
 	t := time.NewTicker(6 * time.Hour)
 	defer t.Stop()
@@ -34,20 +44,21 @@ func (d *Daemon) gcOnce() {
 		mod  time.Time
 	}
 	var all []entry
+	// Layout: <root>/<cardShort>/<agentShort>/
 	for _, c := range cards {
 		if !c.IsDir() {
 			continue
 		}
-		runs, err := os.ReadDir(filepath.Join(root, c.Name()))
+		agents, err := os.ReadDir(filepath.Join(root, c.Name()))
 		if err != nil {
 			continue
 		}
-		for _, r := range runs {
-			if !r.IsDir() {
+		for _, a := range agents {
+			if !a.IsDir() {
 				continue
 			}
-			full := filepath.Join(root, c.Name(), r.Name())
-			info, err := r.Info()
+			full := filepath.Join(root, c.Name(), a.Name())
+			info, err := a.Info()
 			if err != nil {
 				continue
 			}
@@ -64,6 +75,17 @@ func (d *Daemon) gcOnce() {
 			if err := os.RemoveAll(e.path); err != nil {
 				log.Printf("workdir GC: %v", err)
 			}
+		}
+	}
+	// Best-effort: prune now-empty card-level dirs left over after agent GC
+	for _, c := range cards {
+		if !c.IsDir() {
+			continue
+		}
+		cardDir := filepath.Join(root, c.Name())
+		entries, err := os.ReadDir(cardDir)
+		if err == nil && len(entries) == 0 {
+			_ = os.Remove(cardDir)
 		}
 	}
 }

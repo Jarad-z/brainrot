@@ -9,6 +9,7 @@ type Task struct {
 	RunID        string
 	WorkspaceID  string
 	TaskCardID   string
+	AgentID      string
 	AgentHandle  string
 	AgentName    string
 	Instructions string
