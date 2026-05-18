@@ -11,9 +11,10 @@ import (
 )
 
 var (
-	ErrForbidden  = errors.New("rbac: forbidden")
-	ErrNotMember  = errors.New("rbac: not a member of this workspace")
-	ErrInvalidArg = errors.New("invalid argument")
+	ErrForbidden    = errors.New("rbac: forbidden")
+	ErrNotMember    = errors.New("rbac: not a member of this workspace")
+	ErrInvalidArg   = errors.New("invalid argument")
+	ErrUserNotFound = errors.New("user: not found")
 )
 
 const (
@@ -114,6 +115,29 @@ func (s *Workspace) RemoveMember(ctx context.Context, wsID, target, caller uuid.
 	}
 	return s.q.DeleteMember(ctx, dbgen.DeleteMemberParams{
 		WorkspaceID: wsID, UserID: target,
+	})
+}
+
+// InviteByEmail looks up a user by email and adds them as a member with role.
+// v1 has no separate invitation/pending state — if the email maps to no user,
+// caller gets ErrUserNotFound and must ask the user to register first.
+// Owner-only.
+func (s *Workspace) InviteByEmail(ctx context.Context, wsID, caller uuid.UUID, email, role string) error {
+	if err := s.requireRole(ctx, wsID, caller, RoleOwner); err != nil {
+		return err
+	}
+	if role != RoleOwner && role != RoleEditor && role != RoleViewer {
+		return ErrInvalidArg
+	}
+	u, err := s.q.GetUserByEmail(ctx, email)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUserNotFound
+		}
+		return err
+	}
+	return s.q.AddMember(ctx, dbgen.AddMemberParams{
+		WorkspaceID: wsID, UserID: u.ID, Role: role,
 	})
 }
 
