@@ -24,9 +24,14 @@ WHERE id = $1 AND revoked = false;
 UPDATE agent_runtime SET revoked = true, online = false WHERE id = $1;
 
 -- name: MarkRuntimesStale :many
+-- Flips online=false on runtimes whose last heartbeat is older than 60s.
+-- last_heartbeat IS NULL means the daemon has never sent a heartbeat — it's
+-- fresh, not stale, so we leave it alone (online may have been flipped true
+-- by the WS-connect handler; let heartbeat catch up).
 UPDATE agent_runtime SET online = false
 WHERE online = true
-  AND (last_heartbeat IS NULL OR last_heartbeat < now() - INTERVAL '60 seconds')
+  AND last_heartbeat IS NOT NULL
+  AND last_heartbeat < now() - INTERVAL '60 seconds'
 RETURNING id, workspace_id;
 
 -- name: SetRuntimeOnline :exec

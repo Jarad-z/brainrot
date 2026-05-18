@@ -144,7 +144,8 @@ func (q *Queries) ListRuntimesByWorkspace(ctx context.Context, workspaceID uuid.
 const markRuntimesStale = `-- name: MarkRuntimesStale :many
 UPDATE agent_runtime SET online = false
 WHERE online = true
-  AND (last_heartbeat IS NULL OR last_heartbeat < now() - INTERVAL '60 seconds')
+  AND last_heartbeat IS NOT NULL
+  AND last_heartbeat < now() - INTERVAL '60 seconds'
 RETURNING id, workspace_id
 `
 
@@ -153,6 +154,10 @@ type MarkRuntimesStaleRow struct {
 	WorkspaceID uuid.UUID `json:"workspace_id"`
 }
 
+// Flips online=false on runtimes whose last heartbeat is older than 60s.
+// last_heartbeat IS NULL means the daemon has never sent a heartbeat — it's
+// fresh, not stale, so we leave it alone (online may have been flipped true
+// by the WS-connect handler; let heartbeat catch up).
 func (q *Queries) MarkRuntimesStale(ctx context.Context) ([]MarkRuntimesStaleRow, error) {
 	rows, err := q.db.Query(ctx, markRuntimesStale)
 	if err != nil {

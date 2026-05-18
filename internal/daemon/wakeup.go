@@ -54,6 +54,14 @@ func (d *Daemon) dialAndPump(ctx context.Context) error {
 	}
 	defer conn.Close()
 
+	// Close the WS proactively when ctx is canceled; otherwise ReadMessage
+	// below blocks until the server's ping/deadline (~30s), and during that
+	// window the server cannot tell we've gone away.
+	go func() {
+		<-ctx.Done()
+		_ = conn.Close()
+	}()
+
 	for {
 		select {
 		case <-ctx.Done():

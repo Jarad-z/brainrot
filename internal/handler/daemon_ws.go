@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/zhangtema/brainrot/internal/daemonws"
@@ -43,13 +44,22 @@ func (h *DaemonWSHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	if err := h.Svc.SetOnline(bgctx, id, true); err != nil {
 		log.Printf("daemon ws: SetOnline(true) runtime=%s: %v", id, err)
 	}
-	defer func() {
+
+	c := daemonws.NewClient(id, conn, h.Hub)
+	c.Run(bgctx)
+
+	// Brief grace period before flipping offline so a transient drop +
+	// reconnect doesn't briefly mark the runtime offline — that would let
+	// the sweeper kill active runs as "runtime_offline". If the daemon
+	// reconnects within the window, the hub already has the new client and
+	// we leave online=true alone. See [[ws-handler-context]].
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		if h.Hub.IsConnected(id) {
+			return
+		}
 		if err := h.Svc.SetOnline(bgctx, id, false); err != nil {
 			log.Printf("daemon ws: SetOnline(false) runtime=%s: %v", id, err)
 		}
 	}()
-
-	c := daemonws.NewClient(id, conn, h.Hub)
-	// Block in the handler so net/http doesn't close the connection.
-	c.Run(bgctx)
 }

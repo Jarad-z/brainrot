@@ -78,6 +78,10 @@ type Querier interface {
 	ListTaskCardsByProject(ctx context.Context, projectID uuid.UUID) ([]ListTaskCardsByProjectRow, error)
 	ListWorkspacesForUser(ctx context.Context, userID uuid.UUID) ([]Workspace, error)
 	MarkMessageQueued(ctx context.Context, id uuid.UUID) error
+	// Flips online=false on runtimes whose last heartbeat is older than 60s.
+	// last_heartbeat IS NULL means the daemon has never sent a heartbeat — it's
+	// fresh, not stale, so we leave it alone (online may have been flipped true
+	// by the WS-connect handler; let heartbeat catch up).
 	MarkRuntimesStale(ctx context.Context) ([]MarkRuntimesStaleRow, error)
 	NextQueuedMessage(ctx context.Context, taskCardID uuid.UUID) (Message, error)
 	NextSeqForRun(ctx context.Context, taskRunID *uuid.UUID) (int32, error)
