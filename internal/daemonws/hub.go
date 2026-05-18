@@ -27,6 +27,17 @@ func (h *Hub) Register(c *Client) {
 	h.clients[c.RuntimeID] = c
 }
 
+// IsConnected returns true if a client is currently registered for runtimeID.
+// Used by handlers to decide whether to flip the runtime offline after a brief
+// grace period (skips the flip when a new connection has already replaced the
+// previous one, avoiding online=false flicker on transient reconnects).
+func (h *Hub) IsConnected(runtimeID uuid.UUID) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	_, ok := h.clients[runtimeID]
+	return ok
+}
+
 func (h *Hub) Unregister(c *Client) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -136,6 +136,16 @@ func (s *Runtime) VerifySecret(ctx context.Context, runtimeID uuid.UUID, secret 
 	return nil
 }
 
+// SetOnline flips agent_runtime.online for the runtime. Called by the daemon
+// WS handler on connect (true) and disconnect (false) so list endpoints
+// reflect immediate liveness instead of waiting for the next heartbeat.
+func (s *Runtime) SetOnline(ctx context.Context, runtimeID uuid.UUID, online bool) error {
+	return s.q.SetRuntimeOnline(ctx, dbgen.SetRuntimeOnlineParams{
+		ID:     runtimeID,
+		Online: online,
+	})
+}
+
 // Heartbeat updates online + last_heartbeat. If capacity is non-nil, it's
 // also updated; otherwise the existing value is preserved via COALESCE.
 func (s *Runtime) Heartbeat(ctx context.Context, runtimeID uuid.UUID, online bool, capacity *int32) error {

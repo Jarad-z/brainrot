@@ -33,3 +33,11 @@ DELETE FROM workspace_member WHERE workspace_id = $1 AND user_id = $2;
 
 -- name: GetMemberRole :one
 SELECT role FROM workspace_member WHERE workspace_id = $1 AND user_id = $2;
+
+-- name: UpdateWorkspace :one
+UPDATE workspace
+   SET name = COALESCE(sqlc.narg('name')::text, name),
+       slug = COALESCE(sqlc.narg('slug')::text, slug),
+       updated_at = now()
+ WHERE id = $1
+RETURNING *;

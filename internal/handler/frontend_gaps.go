@@ -35,7 +35,7 @@ func (h *GapHandler) ListTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller := middleware.MustUserID(r.Context())
-	if err := h.assertTaskMember(r, taskID, caller); err != nil {
+	if err := h.AssertTaskMember(r, taskID, caller); err != nil {
 		writeAuthErr(w, err)
 		return
 	}
@@ -81,7 +81,7 @@ func (h *GapHandler) ListTaskApprovals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller := middleware.MustUserID(r.Context())
-	if err := h.assertTaskMember(r, taskID, caller); err != nil {
+	if err := h.AssertTaskMember(r, taskID, caller); err != nil {
 		writeAuthErr(w, err)
 		return
 	}
@@ -242,10 +242,7 @@ func (h *GapHandler) MyPendingApprovals(w http.ResponseWriter, r *http.Request) 
 		it.TaskID = it.TaskCardID
 		items = append(items, it)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"count": len(items),
-		"items": items,
-	})
+	writeJSON(w, http.StatusOK, items)
 }
 
 // ---------- Gap #8: GET /tasks/{task_id}/messages?before=...&limit=N ----------
@@ -254,8 +251,8 @@ func (h *GapHandler) MyPendingApprovals(w http.ResponseWriter, r *http.Request) 
 // next_cursor is the created_at of the oldest returned row, suitable to be
 // passed back as `before=` in the next request; "" when there are no more.
 type MessagesPage struct {
-	Messages   []dbgen.Message `json:"messages"`
-	NextCursor string          `json:"next_cursor"`
+	Messages   []MessageView `json:"messages"`
+	NextCursor string        `json:"next_cursor"`
 }
 
 func (h *GapHandler) ListTaskMessagesPaged(w http.ResponseWriter, r *http.Request) {
@@ -265,7 +262,7 @@ func (h *GapHandler) ListTaskMessagesPaged(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	caller := middleware.MustUserID(r.Context())
-	if err := h.assertTaskMember(r, taskID, caller); err != nil {
+	if err := h.AssertTaskMember(r, taskID, caller); err != nil {
 		writeAuthErr(w, err)
 		return
 	}
@@ -289,7 +286,7 @@ func (h *GapHandler) ListTaskMessagesPaged(w http.ResponseWriter, r *http.Reques
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, http.StatusOK, out)
+		writeJSON(w, http.StatusOK, toMessageViews(out))
 		return
 	}
 
@@ -337,7 +334,7 @@ func (h *GapHandler) ListTaskMessagesPaged(w http.ResponseWriter, r *http.Reques
 	for i, j := 0, len(desc)-1; i < j; i, j = i+1, j-1 {
 		desc[i], desc[j] = desc[j], desc[i]
 	}
-	writeJSON(w, http.StatusOK, MessagesPage{Messages: desc, NextCursor: nextCursor})
+	writeJSON(w, http.StatusOK, MessagesPage{Messages: toMessageViews(desc), NextCursor: nextCursor})
 }
 
 // ---------- helpers ----------
@@ -372,7 +369,7 @@ func parsePositiveInt(s string) (int, error) {
 
 // assertTaskMember loads the task → project → workspace chain and ensures the
 // caller is at least a viewer. Returns service.ErrForbidden when not a member.
-func (h *GapHandler) assertTaskMember(r *http.Request, taskID, caller uuid.UUID) error {
+func (h *GapHandler) AssertTaskMember(r *http.Request, taskID, caller uuid.UUID) error {
 	var wsID uuid.UUID
 	err := h.Pool.QueryRow(r.Context(), `
 		SELECT p.workspace_id FROM task_card t

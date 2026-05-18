@@ -68,3 +68,95 @@ func TestWorkspace_ListForUser(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, list, 2)
 }
+
+func TestWorkspace_ListMembers(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	auth := service.NewAuth(pool, q)
+	ws := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	owner, _ := auth.Register(ctx, "lm-o@x", "O", "pwpw1234")
+	editor, _ := auth.Register(ctx, "lm-e@x", "E", "pwpw1234")
+	outsider, _ := auth.Register(ctx, "lm-out@x", "X", "pwpw1234")
+	w, _ := ws.Create(ctx, owner.ID, "W", "lm")
+	require.NoError(t, ws.AddMember(ctx, w.ID, owner.ID, editor.ID, service.RoleEditor))
+
+	members, err := ws.ListMembers(ctx, w.ID, owner.ID)
+	require.NoError(t, err)
+	require.Len(t, members, 2)
+
+	_, err = ws.ListMembers(ctx, w.ID, outsider.ID)
+	require.ErrorIs(t, err, service.ErrForbidden)
+}
+
+func TestWorkspace_InviteByEmail_ExistingUserAddedAsMember(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	auth := service.NewAuth(pool, q)
+	ws := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	owner, _ := auth.Register(ctx, "inv-o@x", "O", "pwpw1234")
+	target, _ := auth.Register(ctx, "inv-t@x", "T", "pwpw1234")
+	w, _ := ws.Create(ctx, owner.ID, "W", "inv")
+
+	require.NoError(t, ws.InviteByEmail(ctx, w.ID, owner.ID, "inv-t@x", service.RoleEditor))
+
+	role, err := ws.RoleFor(ctx, w.ID, target.ID)
+	require.NoError(t, err)
+	require.Equal(t, service.RoleEditor, role)
+}
+
+func TestWorkspace_InviteByEmail_UnknownEmailReturnsNotFound(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	auth := service.NewAuth(pool, q)
+	ws := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	owner, _ := auth.Register(ctx, "inv-o2@x", "O", "pwpw1234")
+	w, _ := ws.Create(ctx, owner.ID, "W", "inv2")
+
+	err := ws.InviteByEmail(ctx, w.ID, owner.ID, "ghost@nowhere", service.RoleEditor)
+	require.ErrorIs(t, err, service.ErrUserNotFound)
+}
+
+func TestWorkspace_InviteByEmail_NonOwnerForbidden(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	auth := service.NewAuth(pool, q)
+	ws := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	owner, _ := auth.Register(ctx, "inv-o3@x", "O", "pwpw1234")
+	editor, _ := auth.Register(ctx, "inv-e3@x", "E", "pwpw1234")
+	_, _ = auth.Register(ctx, "inv-t3@x", "T", "pwpw1234")
+	w, _ := ws.Create(ctx, owner.ID, "W", "inv3")
+	require.NoError(t, ws.AddMember(ctx, w.ID, owner.ID, editor.ID, service.RoleEditor))
+
+	err := ws.InviteByEmail(ctx, w.ID, editor.ID, "inv-t3@x", service.RoleEditor)
+	require.ErrorIs(t, err, service.ErrForbidden)
+}
+
+func TestWorkspace_Update_NameAndSlug(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	auth := service.NewAuth(pool, q)
+	ws := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	owner, _ := auth.Register(ctx, "up-o@x", "O", "pwpw1234")
+	editor, _ := auth.Register(ctx, "up-e@x", "E", "pwpw1234")
+	w, _ := ws.Create(ctx, owner.ID, "Old", "old-slug")
+	require.NoError(t, ws.AddMember(ctx, w.ID, owner.ID, editor.ID, service.RoleEditor))
+
+	newName := "Renamed"
+	updated, err := ws.Update(ctx, w.ID, owner.ID, &newName, nil)
+	require.NoError(t, err)
+	require.Equal(t, "Renamed", updated.Name)
+	require.Equal(t, "old-slug", updated.Slug)
+
+	_, err = ws.Update(ctx, w.ID, editor.ID, &newName, nil)
+	require.ErrorIs(t, err, service.ErrForbidden)
+}

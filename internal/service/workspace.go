@@ -6,14 +6,17 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
 var (
-	ErrForbidden  = errors.New("rbac: forbidden")
-	ErrNotMember  = errors.New("rbac: not a member of this workspace")
-	ErrInvalidArg = errors.New("invalid argument")
+	ErrForbidden     = errors.New("rbac: forbidden")
+	ErrNotMember     = errors.New("rbac: not a member of this workspace")
+	ErrInvalidArg    = errors.New("invalid argument")
+	ErrUserNotFound  = errors.New("user: not found")
+	ErrAlreadyMember = errors.New("user is already a member of this workspace")
 )
 
 const (
@@ -94,9 +97,13 @@ func (s *Workspace) AddMember(ctx context.Context, wsID, caller, target uuid.UUI
 	if role != RoleOwner && role != RoleEditor && role != RoleViewer {
 		return ErrInvalidArg
 	}
-	return s.q.AddMember(ctx, dbgen.AddMemberParams{
+	err := s.q.AddMember(ctx, dbgen.AddMemberParams{
 		WorkspaceID: wsID, UserID: target, Role: role,
 	})
+	if err != nil && isUniqueViolation(err) {
+		return ErrAlreadyMember
+	}
+	return err
 }
 
 func (s *Workspace) UpdateMemberRole(ctx context.Context, wsID, target, caller uuid.UUID, newRole string) error {
@@ -115,6 +122,41 @@ func (s *Workspace) RemoveMember(ctx context.Context, wsID, target, caller uuid.
 	return s.q.DeleteMember(ctx, dbgen.DeleteMemberParams{
 		WorkspaceID: wsID, UserID: target,
 	})
+}
+
+// InviteByEmail looks up a user by email and adds them as a member with role.
+// v1 has no separate invitation/pending state — if the email maps to no user,
+// caller gets ErrUserNotFound and must ask the user to register first.
+// Owner-only.
+func (s *Workspace) InviteByEmail(ctx context.Context, wsID, caller uuid.UUID, email, role string) error {
+	if err := s.requireRole(ctx, wsID, caller, RoleOwner); err != nil {
+		return err
+	}
+	if role != RoleOwner && role != RoleEditor && role != RoleViewer {
+		return ErrInvalidArg
+	}
+	u, err := s.q.GetUserByEmail(ctx, email)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUserNotFound
+		}
+		return err
+	}
+	err = s.q.AddMember(ctx, dbgen.AddMemberParams{
+		WorkspaceID: wsID, UserID: u.ID, Role: role,
+	})
+	if err != nil && isUniqueViolation(err) {
+		return ErrAlreadyMember
+	}
+	return err
+}
+
+// ListMembers returns all members of wsID (with email/name/avatar). Member-only.
+func (s *Workspace) ListMembers(ctx context.Context, wsID, caller uuid.UUID) ([]dbgen.ListMembersRow, error) {
+	if err := s.requireRole(ctx, wsID, caller, RoleOwner, RoleEditor, RoleViewer); err != nil {
+		return nil, err
+	}
+	return s.q.ListMembers(ctx, wsID)
 }
 
 // ListForUser returns all workspaces the given user is a member of.
@@ -137,6 +179,33 @@ func (s *Workspace) Get(ctx context.Context, wsID, caller uuid.UUID) (dbgen.Work
 		ID: row.ID, Name: row.Name, Slug: row.Slug,
 		OwnerID: row.OwnerID, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}, nil
+}
+
+// Update mutates name and/or slug. Owner-only. Passing nil for a field leaves
+// it unchanged. Returns the updated row.
+func (s *Workspace) Update(ctx context.Context, wsID, caller uuid.UUID, name, slug *string) (dbgen.Workspace, error) {
+	if err := s.requireRole(ctx, wsID, caller, RoleOwner); err != nil {
+		return dbgen.Workspace{}, err
+	}
+	var nameArg, slugArg pgtype.Text
+	if name != nil {
+		nameArg = pgtype.Text{String: *name, Valid: true}
+	}
+	if slug != nil {
+		slugArg = pgtype.Text{String: *slug, Valid: true}
+	}
+	row, err := s.q.UpdateWorkspace(ctx, dbgen.UpdateWorkspaceParams{
+		ID:   wsID,
+		Name: nameArg,
+		Slug: slugArg,
+	})
+	if err != nil {
+		if isUniqueViolation(err) {
+			return dbgen.Workspace{}, errors.New("workspace slug already taken")
+		}
+		return dbgen.Workspace{}, err
+	}
+	return row, nil
 }
 
 // ListRuntimes returns daemon runtimes for the workspace if caller is a member.
