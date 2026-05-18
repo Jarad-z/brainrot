@@ -154,3 +154,76 @@ func TestPromoteQueued_CaseB_CrossAgent_PromotesMentionedAgent(t *testing.T) {
 	require.NoError(t, json.Unmarshal(freshM2.Metadata, &meta))
 	require.NotEqual(t, true, meta["queued"], "queued flag should be cleared after promote")
 }
+
+func TestPromoteQueued_CaseA_SameAgent_PromotesSameAgent(t *testing.T) {
+	f := newPromoteFixture(t)
+	ctx := context.Background()
+	writer := f.makeAgent(t, "writer")
+
+	_, runs1, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@writer one", []string{writer.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, runs1, 1)
+
+	m2, runs2, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@writer two", []string{writer.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, runs2, 0)
+
+	f.markRunDone(t, runs1[0].RunID)
+
+	rows, err := f.q.ListRunsByCard(ctx, f.card.ID)
+	require.NoError(t, err)
+	writerRuns := 0
+	for _, r := range rows {
+		if r.AgentID == writer.ID {
+			writerRuns++
+		}
+	}
+	require.Equal(t, 2, writerRuns, "expected two writer runs after promote")
+
+	freshM2, err := f.q.GetMessage(ctx, m2.ID)
+	require.NoError(t, err)
+	var meta map[string]any
+	require.NoError(t, json.Unmarshal(freshM2.Metadata, &meta))
+	require.NotEqual(t, true, meta["queued"])
+}
+
+func TestPromoteQueued_CaseE_LegacyMessageFallback_UsesRunAgent(t *testing.T) {
+	f := newPromoteFixture(t)
+	ctx := context.Background()
+	writer := f.makeAgent(t, "writer")
+
+	// msg-1 @writer → active run
+	_, runs1, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@writer one", []string{writer.ID.String()})
+	require.NoError(t, err)
+
+	// msg-2 simulating a legacy queued message: queued=true, no mentions in content.
+	// We insert directly with the queries to bypass the new AppendUser persistence.
+	legacyContent, _ := json.Marshal(map[string]any{"text": "legacy"})
+	legacyMeta, _ := json.Marshal(map[string]any{"queued": true})
+	ownerCopy := f.owner.ID
+	m2, err := f.q.InsertUserMessage(ctx, dbgen.InsertUserMessageParams{
+		TaskCardID:   f.card.ID,
+		AuthorUserID: &ownerCopy,
+		Content:      legacyContent,
+		Metadata:     legacyMeta,
+	})
+	require.NoError(t, err)
+
+	f.markRunDone(t, runs1[0].RunID)
+
+	rows, err := f.q.ListRunsByCard(ctx, f.card.ID)
+	require.NoError(t, err)
+	writerRuns := 0
+	for _, r := range rows {
+		if r.AgentID == writer.ID {
+			writerRuns++
+		}
+	}
+	require.Equal(t, 2, writerRuns, "fallback should re-dispatch to run.AgentID (writer)")
+
+	freshM2, err := f.q.GetMessage(ctx, m2.ID)
+	require.NoError(t, err)
+	var meta map[string]any
+	require.NoError(t, json.Unmarshal(freshM2.Metadata, &meta))
+	require.NotEqual(t, true, meta["queued"])
+}
