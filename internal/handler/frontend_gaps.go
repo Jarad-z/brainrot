@@ -242,10 +242,7 @@ func (h *GapHandler) MyPendingApprovals(w http.ResponseWriter, r *http.Request) 
 		it.TaskID = it.TaskCardID
 		items = append(items, it)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"count": len(items),
-		"items": items,
-	})
+	writeJSON(w, http.StatusOK, items)
 }
 
 // ---------- Gap #8: GET /tasks/{task_id}/messages?before=...&limit=N ----------
