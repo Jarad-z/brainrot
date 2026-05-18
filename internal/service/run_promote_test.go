@@ -187,6 +187,53 @@ func TestPromoteQueued_CaseA_SameAgent_PromotesSameAgent(t *testing.T) {
 	require.NotEqual(t, true, meta["queued"])
 }
 
+func TestPromoteQueued_CaseC_MultiMention_SerializesAcrossRuns(t *testing.T) {
+	f := newPromoteFixture(t)
+	ctx := context.Background()
+	writer := f.makeAgent(t, "writer")
+	editor := f.makeAgent(t, "editor")
+	reviewer := f.makeAgent(t, "reviewer")
+
+	// msg-1 @writer active
+	_, runs1, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@writer go", []string{writer.ID.String()})
+	require.NoError(t, err)
+
+	// msg-2 @editor @reviewer queued
+	m2, runs2, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID,
+		"@editor @reviewer look", []string{editor.ID.String(), reviewer.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, runs2, 0)
+
+	// First promote: writer done → editor enqueued, queued still true
+	f.markRunDone(t, runs1[0].RunID)
+
+	editorRun := f.latestRunForAgent(t, editor.ID)
+	require.Equal(t, editor.RuntimeID, editorRun.RuntimeID)
+
+	mid, err := f.q.GetMessage(ctx, m2.ID)
+	require.NoError(t, err)
+	var meta1 map[string]any
+	require.NoError(t, json.Unmarshal(mid.Metadata, &meta1))
+	require.Equal(t, true, meta1["queued"], "queued must remain until all mentions are promoted")
+	promoted1, _ := meta1["promoted_agents"].([]any)
+	require.Len(t, promoted1, 1)
+	require.Equal(t, editor.ID.String(), promoted1[0])
+
+	// Second promote: editor done → reviewer enqueued, queued cleared
+	f.markRunDone(t, editorRun.ID)
+
+	reviewerRun := f.latestRunForAgent(t, reviewer.ID)
+	require.Equal(t, reviewer.RuntimeID, reviewerRun.RuntimeID)
+
+	final, err := f.q.GetMessage(ctx, m2.ID)
+	require.NoError(t, err)
+	var meta2 map[string]any
+	require.NoError(t, json.Unmarshal(final.Metadata, &meta2))
+	require.NotEqual(t, true, meta2["queued"], "queued must clear once all mentions are promoted")
+	promoted2, _ := meta2["promoted_agents"].([]any)
+	require.Len(t, promoted2, 2)
+}
+
 func TestPromoteQueued_CaseE_LegacyMessageFallback_UsesRunAgent(t *testing.T) {
 	f := newPromoteFixture(t)
 	ctx := context.Background()
