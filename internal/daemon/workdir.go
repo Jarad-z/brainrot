@@ -111,7 +111,11 @@ func (d *Daemon) scanNewFiles(workdir string, before WorkdirSnapshot) ([]string,
 			out = append(out, path)
 			return nil
 		}
-		if info.ModTime().After(prev.Mtime) || info.Size() != prev.Size {
+		// Detect any change: NOT-equal mtime catches both forward and backward
+		// edits (some FS/tools rewind mtime), and size change catches in-place
+		// writes that happen to land in the same mtime tick (NTFS resolution
+		// is fine but a fast write can still hit prev.Mtime exactly).
+		if !info.ModTime().Equal(prev.Mtime) || info.Size() != prev.Size {
 			out = append(out, path)
 		}
 		return nil
