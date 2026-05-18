@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/zhangtema/brainrot/internal/service"
 	"github.com/zhangtema/brainrot/internal/testdb"
@@ -92,4 +93,64 @@ func TestAppendUser_PersistsMentionsInContent(t *testing.T) {
 	require.NoError(t, json.Unmarshal(m.Content, &c))
 	require.Equal(t, "@writer go", c.Text)
 	require.Equal(t, []string{writer.ID.String()}, c.Mentions)
+}
+
+// helpers reused by every case
+func (f *promoteFixture) markRunDone(t *testing.T, runID uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	require.NoError(t, f.run.Complete(ctx, runID, "done", "", ""))
+}
+
+func (f *promoteFixture) latestRunForAgent(t *testing.T, agentID uuid.UUID) dbgen.AgentTaskQueue {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := f.q.ListRunsByCard(ctx, f.card.ID)
+	require.NoError(t, err)
+	for _, r := range rows {
+		if r.AgentID == agentID {
+			return r
+		}
+	}
+	t.Fatalf("no run for agent %s", agentID)
+	return dbgen.AgentTaskQueue{}
+}
+
+func TestPromoteQueued_CaseB_CrossAgent_PromotesMentionedAgent(t *testing.T) {
+	f := newPromoteFixture(t)
+	ctx := context.Background()
+	writer := f.makeAgent(t, "writer")
+	editor := f.makeAgent(t, "editor")
+
+	// msg-1 @writer → active run
+	_, runs1, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@writer hi", []string{writer.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, runs1, 1)
+
+	// msg-2 @editor → queued
+	m2, runs2, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@editor next", []string{editor.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, runs2, 0)
+
+	// writer finishes
+	f.markRunDone(t, runs1[0].RunID)
+
+	// Expect: a new run exists for editor; msg-2 queued=false
+	rows, err := f.q.ListRunsByCard(ctx, f.card.ID)
+	require.NoError(t, err)
+	var editorRun *dbgen.AgentTaskQueue
+	for i := range rows {
+		if rows[i].AgentID == editor.ID {
+			editorRun = &rows[i]
+			break
+		}
+	}
+	require.NotNil(t, editorRun, "expected promote to enqueue editor run")
+	require.Equal(t, editor.RuntimeID, editorRun.RuntimeID, "runtime must be editor's, not writer's")
+
+	freshM2, err := f.q.GetMessage(ctx, m2.ID)
+	require.NoError(t, err)
+	var meta map[string]any
+	require.NoError(t, json.Unmarshal(freshM2.Metadata, &meta))
+	require.NotEqual(t, true, meta["queued"], "queued flag should be cleared after promote")
 }
