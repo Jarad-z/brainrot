@@ -187,6 +187,37 @@ func TestPromoteQueued_CaseA_SameAgent_PromotesSameAgent(t *testing.T) {
 	require.NotEqual(t, true, meta["queued"])
 }
 
+func TestPromoteQueued_CaseF_SessionResumptionIsPerAgent(t *testing.T) {
+	f := newPromoteFixture(t)
+	ctx := context.Background()
+	writer := f.makeAgent(t, "writer")
+	editor := f.makeAgent(t, "editor")
+
+	// Pre-history: complete a past editor run on this card with a known session id.
+	_, runs0, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@editor warmup", []string{editor.ID.String()})
+	require.NoError(t, err)
+	require.NoError(t, f.run.Complete(ctx, runs0[0].RunID, "done", "", "EDITOR-SESSION-ABC"))
+
+	// Now writer runs.
+	_, runs1, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@writer go", []string{writer.ID.String()})
+	require.NoError(t, err)
+	require.NoError(t, f.run.Complete(ctx, runs1[0].RunID, "done", "", "WRITER-SESSION-XYZ"))
+
+	// Queue @editor behind a fresh writer run.
+	_, runs2, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@writer again", []string{writer.ID.String()})
+	require.NoError(t, err)
+	_, _, err = f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@editor next", []string{editor.ID.String()})
+	require.NoError(t, err)
+
+	// Finish writer; promote must dispatch editor with editor's prior session, not writer's.
+	f.markRunDone(t, runs2[0].RunID)
+
+	editorRun := f.latestRunForAgent(t, editor.ID)
+	require.True(t, editorRun.SessionID.Valid)
+	require.Equal(t, "EDITOR-SESSION-ABC", editorRun.SessionID.String,
+		"promoted editor must resume editor's own session, not writer's")
+}
+
 func TestPromoteQueued_CaseC_MultiMention_SerializesAcrossRuns(t *testing.T) {
 	f := newPromoteFixture(t)
 	ctx := context.Background()
