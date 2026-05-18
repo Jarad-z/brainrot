@@ -449,7 +449,8 @@ class WSClient {
 2. **EnqueuedRun 是 PascalCase**：`{RunID, AgentID, RuntimeID}`，而其他对象是 snake_case。类型定义里别搞混。
 3. **首屏初始化**：`GET /api/v1/workspaces` 拿工作区集合（空数组就引导新建），`GET /api/v1/workspaces/{ws_id}/runtimes` 拿 daemon 初始集合；之后用 `runtime.online/offline` WS 事件维护增量。前端可把上次选过的 `wsId` 缓存到 localStorage，下次启动 hydrate 默认值。
 4. **审批超时**：每条 pending 审批有 `expires_at`，UI 倒计时显示；客户端时钟和服务器有偏差时**以 `expires_at` 为准**（不要本地累加）。审批 `decision` 三选：`approved` / `denied` / `approved_with_edits`（带改动批准——UI 可以让用户在文本框里编辑工具参数后再提交）；hub 的 `?status=` 过滤同样支持这五种状态：`pending|approved|denied|approved_with_edits|timeout`。
-5. **取消 run**：`POST /tasks/{id}/cancel-run` 只取消**当前活跃 run**，排队中的下一个会自然顶上来——UI 要提示用户"这只取消当前 run，排队的 @writer 还会跑"。
+5. **取消 run**：`POST /tasks/{id}/cancel-run` 只取消**当前活跃 run**。⚠️ 后端**不会**自动晋升排队消息（见 API.md "cancel-run 语义"），UI 不要承诺"队列会接着跑"；要让排队的 @agent 再跑得让用户重新 @mention。
+   - **幂等返回 400**：重复调用 / race 下后端会因 `pgx.ErrNoRows` 返回 `400`（没有活跃 run 可取消）。前端应当作"已被取消过"静默处理，**不要**弹红色错误 toast。
 6. **同 agent 排队**：判断"是否排队"的**唯一可靠信号**是发送响应里 `message.metadata`（base64 解码后）含 `queued: true`——这表示此用户消息因目标 agent 已有 active run 被延后；它会在当前 run 结束后被自动晋升触发。`runs` 字段总是会带上被 mention 的 agent，**不能用 runs 长度判断**。
 7. **资产上传**：`multipart/form-data`，单文件 100MB 上限；超限后端返 413，UI 要在选文件时本地预检。
 8. **登出**：`POST /auth/logout` 后**清空所有 TanStack Query 缓存**（`queryClient.clear()`）+ 关闭 WS + Zustand reset。否则下个用户登录后会闪一下前一个用户的数据。

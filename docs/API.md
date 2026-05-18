@@ -226,7 +226,8 @@ GET /api/v1/tasks/{task_id}/messages?before=<RFC3339Nano>&limit=N    // cursor �
   - `messages` 仍按 `created_at` **升序**（直接 append 到聊天流末端）。
   - `next_cursor` 是本批最早一条的 `created_at`；再次请求时作 `before=` 传入；为空 (`""`) 表示已到头。
   - `limit` 上限 `500`，缺省 `50`。
-- `400` 不是任务所属工作区成员，或 `before` 不是合法 RFC3339Nano。
+- `403` 不是任务所属工作区成员（或任务不存在 — service 层用 `ErrForbidden` 兜底，不区分）。
+- `400` `before` 不是合法 RFC3339Nano。
 
 ### 追加消息
 
