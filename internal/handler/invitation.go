@@ -42,6 +42,8 @@ func (h *InvitationHandler) Invite(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusForbidden)
 		case errors.Is(err, service.ErrUserNotFound):
 			http.Error(w, err.Error(), http.StatusNotFound)
+		case errors.Is(err, service.ErrAlreadyMember):
+			http.Error(w, err.Error(), http.StatusConflict)
 		default:
 			http.Error(w, err.Error(), http.StatusBadRequest)
 		}

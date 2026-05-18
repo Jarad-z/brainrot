@@ -145,8 +145,11 @@ func (h *WorkspaceHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 	caller := middleware.MustUserID(r.Context())
 	if err := h.Svc.AddMember(r.Context(), wsID, caller, target, req.Role); err != nil {
 		code := http.StatusBadRequest
-		if errors.Is(err, service.ErrForbidden) {
+		switch {
+		case errors.Is(err, service.ErrForbidden):
 			code = http.StatusForbidden
+		case errors.Is(err, service.ErrAlreadyMember):
+			code = http.StatusConflict
 		}
 		http.Error(w, err.Error(), code)
 		return

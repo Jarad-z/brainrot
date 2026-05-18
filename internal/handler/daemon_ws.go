@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,13 +54,33 @@ func (h *DaemonWSHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	// the sweeper kill active runs as "runtime_offline". If the daemon
 	// reconnects within the window, the hub already has the new client and
 	// we leave online=true alone. See [[ws-handler-context]].
+	//
+	// Trade-off: this spawns a detached goroutine using context.Background,
+	// which is intentional — we want the flip to happen even if the HTTP
+	// handler ctx is canceled. On server shutdown the pool may be closed by
+	// the time the sleep ends; we swallow that specific error class but log
+	// anything unexpected.
 	go func() {
 		time.Sleep(1500 * time.Millisecond)
 		if h.Hub.IsConnected(id) {
 			return
 		}
 		if err := h.Svc.SetOnline(bgctx, id, false); err != nil {
-			log.Printf("daemon ws: SetOnline(false) runtime=%s: %v", id, err)
+			if !isPoolClosed(err) {
+				log.Printf("daemon ws: SetOnline(false) runtime=%s: %v", id, err)
+			}
 		}
 	}()
+}
+
+// isPoolClosed returns true for pgx errors that indicate the connection pool
+// has been shut down. Used to silence the harmless tail-log at server exit
+// when our deferred SetOnline(false) fires after the pool is gone.
+func isPoolClosed(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "closed pool") ||
+		strings.Contains(msg, "use of closed network connection")
 }

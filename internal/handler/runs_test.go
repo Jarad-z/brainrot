@@ -70,5 +70,12 @@ func TestTasks_ListRuns(t *testing.T) {
 	require.Len(t, body, 1)
 	require.Equal(t, ag.ID.String(), body[0]["agent_id"])
 	require.Equal(t, "pending", body[0]["status"])
+
+	// Security: agent_snapshot must NOT appear in the wire response —
+	// it embeds CustomEnv (API keys) and is for daemon eyes only.
+	_, hasSnap := body[0]["agent_snapshot"]
+	require.False(t, hasSnap, "agent_snapshot must not leak to /tasks/{id}/runs")
+	_, hasMeta := body[0]["metadata"]
+	require.False(t, hasMeta, "run metadata must not leak to /tasks/{id}/runs")
 	_ = dbgen.AgentTaskQueue{}
 }

@@ -12,10 +12,11 @@ import (
 )
 
 var (
-	ErrForbidden    = errors.New("rbac: forbidden")
-	ErrNotMember    = errors.New("rbac: not a member of this workspace")
-	ErrInvalidArg   = errors.New("invalid argument")
-	ErrUserNotFound = errors.New("user: not found")
+	ErrForbidden     = errors.New("rbac: forbidden")
+	ErrNotMember     = errors.New("rbac: not a member of this workspace")
+	ErrInvalidArg    = errors.New("invalid argument")
+	ErrUserNotFound  = errors.New("user: not found")
+	ErrAlreadyMember = errors.New("user is already a member of this workspace")
 )
 
 const (
@@ -96,9 +97,13 @@ func (s *Workspace) AddMember(ctx context.Context, wsID, caller, target uuid.UUI
 	if role != RoleOwner && role != RoleEditor && role != RoleViewer {
 		return ErrInvalidArg
 	}
-	return s.q.AddMember(ctx, dbgen.AddMemberParams{
+	err := s.q.AddMember(ctx, dbgen.AddMemberParams{
 		WorkspaceID: wsID, UserID: target, Role: role,
 	})
+	if err != nil && isUniqueViolation(err) {
+		return ErrAlreadyMember
+	}
+	return err
 }
 
 func (s *Workspace) UpdateMemberRole(ctx context.Context, wsID, target, caller uuid.UUID, newRole string) error {
@@ -137,9 +142,13 @@ func (s *Workspace) InviteByEmail(ctx context.Context, wsID, caller uuid.UUID, e
 		}
 		return err
 	}
-	return s.q.AddMember(ctx, dbgen.AddMemberParams{
+	err = s.q.AddMember(ctx, dbgen.AddMemberParams{
 		WorkspaceID: wsID, UserID: u.ID, Role: role,
 	})
+	if err != nil && isUniqueViolation(err) {
+		return ErrAlreadyMember
+	}
+	return err
 }
 
 // ListMembers returns all members of wsID (with email/name/avatar). Member-only.

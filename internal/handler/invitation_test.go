@@ -67,5 +67,17 @@ func TestInvitations_InviteAndUnknown(t *testing.T) {
 	resp2, _ := http.DefaultClient.Do(req2)
 	defer resp2.Body.Close()
 	require.Equal(t, http.StatusNotFound, resp2.StatusCode)
+
+	// Re-invite same user → 409 Conflict, not 400 with raw PG message.
+	req3, _ := http.NewRequest("POST",
+		srv.URL+"/api/v1/workspaces/"+w.ID.String()+"/invitations",
+		strings.NewReader(`{"email":"ih-t@x","role":"editor"}`))
+	req3.Header.Set("Content-Type", "application/json")
+	for _, c := range cookies {
+		req3.AddCookie(c)
+	}
+	resp3, _ := http.DefaultClient.Do(req3)
+	defer resp3.Body.Close()
+	require.Equal(t, http.StatusConflict, resp3.StatusCode)
 	_ = dbgen.Workspace{}
 }

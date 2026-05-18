@@ -25,9 +25,19 @@ UPDATE agent_runtime SET revoked = true, online = false WHERE id = $1;
 
 -- name: MarkRuntimesStale :many
 -- Flips online=false on runtimes whose last heartbeat is older than 60s.
--- last_heartbeat IS NULL means the daemon has never sent a heartbeat — it's
--- fresh, not stale, so we leave it alone (online may have been flipped true
--- by the WS-connect handler; let heartbeat catch up).
+--
+-- The IS NOT NULL guard exists because the WS-connect handler (SetRuntimeOnline)
+-- can flip online=true before the daemon's first heartbeat lands. Without the
+-- guard, the next sweeper tick (every 100ms in tests, 1s in prod) would see
+-- online=true + last_heartbeat=NULL and immediately mark the runtime offline,
+-- which then causes SweepStaleRuns to fail any in-flight run as
+-- "runtime_offline" — exactly the symptom that broke TestE2E_RunFailure.
+--
+-- INVARIANT: agent_runtime.last_heartbeat is never reset to NULL after the
+-- runtime's first heartbeat. The column starts NULL on CreateRuntime and is
+-- only ever set forward by UpdateRuntimeHeartbeat. If a future migration
+-- breaks this invariant, this sweeper will silently leave the affected
+-- runtimes stuck online=true.
 UPDATE agent_runtime SET online = false
 WHERE online = true
   AND last_heartbeat IS NOT NULL
