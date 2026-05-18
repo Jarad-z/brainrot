@@ -117,6 +117,14 @@ func (s *Workspace) RemoveMember(ctx context.Context, wsID, target, caller uuid.
 	})
 }
 
+// ListMembers returns all members of wsID (with email/name/avatar). Member-only.
+func (s *Workspace) ListMembers(ctx context.Context, wsID, caller uuid.UUID) ([]dbgen.ListMembersRow, error) {
+	if err := s.requireRole(ctx, wsID, caller, RoleOwner, RoleEditor, RoleViewer); err != nil {
+		return nil, err
+	}
+	return s.q.ListMembers(ctx, wsID)
+}
+
 // ListForUser returns all workspaces the given user is a member of.
 func (s *Workspace) ListForUser(ctx context.Context, userID uuid.UUID) ([]dbgen.Workspace, error) {
 	return s.q.ListWorkspacesForUser(ctx, userID)

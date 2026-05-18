@@ -68,3 +68,24 @@ func TestWorkspace_ListForUser(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, list, 2)
 }
+
+func TestWorkspace_ListMembers(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	auth := service.NewAuth(pool, q)
+	ws := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	owner, _ := auth.Register(ctx, "lm-o@x", "O", "pwpw1234")
+	editor, _ := auth.Register(ctx, "lm-e@x", "E", "pwpw1234")
+	outsider, _ := auth.Register(ctx, "lm-out@x", "X", "pwpw1234")
+	w, _ := ws.Create(ctx, owner.ID, "W", "lm")
+	require.NoError(t, ws.AddMember(ctx, w.ID, owner.ID, editor.ID, service.RoleEditor))
+
+	members, err := ws.ListMembers(ctx, w.ID, owner.ID)
+	require.NoError(t, err)
+	require.Len(t, members, 2)
+
+	_, err = ws.ListMembers(ctx, w.ID, outsider.ID)
+	require.ErrorIs(t, err, service.ErrForbidden)
+}
