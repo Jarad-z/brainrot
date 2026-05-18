@@ -45,3 +45,12 @@ LIMIT 1;
 UPDATE message
    SET metadata = metadata - 'queued'
  WHERE id = $1;
+
+-- name: AppendPromotedAgent :exec
+UPDATE message
+   SET metadata = jsonb_set(
+         metadata,
+         '{promoted_agents}',
+         COALESCE(metadata->'promoted_agents', '[]'::jsonb) || to_jsonb(sqlc.arg(agent_id)::text)
+       )
+ WHERE id = $1;
