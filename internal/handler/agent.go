@@ -103,3 +103,96 @@ func (h *AgentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, toAgentView(ag))
 }
+
+type patchAgentReq struct {
+	Name         *string            `json:"name"`
+	AvatarURL    *string            `json:"avatar_url"`
+	Description  *string            `json:"description"`
+	Instructions *string            `json:"instructions"`
+	Model        *string            `json:"model"`
+	CustomEnv    *map[string]string `json:"custom_env"`
+	CustomArgs   *[]string          `json:"custom_args"`
+	MCPConfig    *map[string]any    `json:"mcp_config"`
+}
+
+func (h *AgentHandler) Get(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "agent_id"))
+	if err != nil {
+		http.Error(w, "bad agent_id", http.StatusBadRequest)
+		return
+	}
+	caller := middleware.MustUserID(r.Context())
+	ag, err := h.Svc.Get(r.Context(), id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	if _, err := h.Svc.ListByWorkspace(r.Context(), ag.WorkspaceID, caller); err != nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	writeJSON(w, http.StatusOK, toAgentView(ag))
+}
+
+func (h *AgentHandler) Patch(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "agent_id"))
+	if err != nil {
+		http.Error(w, "bad agent_id", http.StatusBadRequest)
+		return
+	}
+	var req patchAgentReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	caller := middleware.MustUserID(r.Context())
+	cur, err := h.Svc.Get(r.Context(), id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	var curEnv map[string]string
+	_ = json.Unmarshal(cur.CustomEnv, &curEnv)
+	var curArgs []string
+	_ = json.Unmarshal(cur.CustomArgs, &curArgs)
+	var curMCP map[string]any
+	_ = json.Unmarshal(cur.McpConfig, &curMCP)
+
+	in := service.AgentInput{
+		Name:         derefOr(req.Name, cur.Name),
+		AvatarURL:    derefOr(req.AvatarURL, cur.AvatarUrl.String),
+		Description:  derefOr(req.Description, cur.Description),
+		Instructions: derefOr(req.Instructions, cur.Instructions),
+		Model:        derefOr(req.Model, cur.Model.String),
+		CustomEnv:    curEnv,
+		CustomArgs:   curArgs,
+		MCPConfig:    curMCP,
+	}
+	if req.CustomEnv != nil {
+		in.CustomEnv = *req.CustomEnv
+	}
+	if req.CustomArgs != nil {
+		in.CustomArgs = *req.CustomArgs
+	}
+	if req.MCPConfig != nil {
+		in.MCPConfig = *req.MCPConfig
+	}
+
+	updated, err := h.Svc.Update(r.Context(), caller, id, in)
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, service.ErrForbidden) {
+			code = http.StatusForbidden
+		}
+		http.Error(w, err.Error(), code)
+		return
+	}
+	writeJSON(w, http.StatusOK, toAgentView(updated))
+}
+
+func derefOr(p *string, dflt string) string {
+	if p == nil {
+		return dflt
+	}
+	return *p
+}

@@ -108,6 +108,56 @@ func (a *Agent) ListByWorkspace(ctx context.Context, wsID uuid.UUID, caller uuid
 	return a.q.ListAgentsByWorkspace(ctx, wsID)
 }
 
+// Update mutates everything except workspace_id / runtime_id / handle. The
+// caller must be owner or editor in the agent's workspace.
+func (a *Agent) Update(ctx context.Context, caller, agentID uuid.UUID, in AgentInput) (dbgen.Agent, error) {
+	cur, err := a.q.GetAgent(ctx, agentID)
+	if err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := a.ws.requireRole(ctx, cur.WorkspaceID, caller, RoleOwner, RoleEditor); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := validateAgentArgs(in.CustomArgs); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := validateAgentEnv(in.CustomEnv); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if in.CustomEnv == nil {
+		in.CustomEnv = map[string]string{}
+	}
+	if in.CustomArgs == nil {
+		in.CustomArgs = []string{}
+	}
+	if in.MCPConfig == nil {
+		in.MCPConfig = map[string]any{}
+	}
+	envJSON, err := json.Marshal(in.CustomEnv)
+	if err != nil {
+		return dbgen.Agent{}, err
+	}
+	argsJSON, err := json.Marshal(in.CustomArgs)
+	if err != nil {
+		return dbgen.Agent{}, err
+	}
+	mcpJSON, err := json.Marshal(in.MCPConfig)
+	if err != nil {
+		return dbgen.Agent{}, err
+	}
+	return a.q.UpdateAgent(ctx, dbgen.UpdateAgentParams{
+		ID:           agentID,
+		Name:         in.Name,
+		AvatarUrl:    textOrNull(in.AvatarURL),
+		Description:  in.Description,
+		Instructions: in.Instructions,
+		Model:        textOrNull(in.Model),
+		CustomEnv:    envJSON,
+		CustomArgs:   argsJSON,
+		McpConfig:    mcpJSON,
+	})
+}
+
 func (a *Agent) Archive(ctx context.Context, agentID, caller uuid.UUID) error {
 	row, err := a.q.GetAgent(ctx, agentID)
 	if err != nil {

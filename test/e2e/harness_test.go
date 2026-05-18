@@ -109,6 +109,8 @@ func newHarness(t *testing.T) *Harness {
 			r.Get("/workspaces/{ws_id}/runtimes", wh.ListRuntimes)
 			r.Post("/workspaces/{ws_id}/agents", (&handler.AgentHandler{Svc: agS}).Create)
 			r.Get("/workspaces/{ws_id}/agents", (&handler.AgentHandler{Svc: agS}).List)
+			r.Get("/agents/{agent_id}", (&handler.AgentHandler{Svc: agS}).Get)
+			r.Patch("/agents/{agent_id}", (&handler.AgentHandler{Svc: agS}).Patch)
 			r.Delete("/agents/{agent_id}", (&handler.AgentHandler{Svc: agS}).Archive)
 			r.Post("/workspaces/{ws_id}/projects", (&handler.ProjectHandler{Svc: pjS}).Create)
 			r.Get("/workspaces/{ws_id}/projects", (&handler.ProjectHandler{Svc: pjS}).List)
