@@ -28,6 +28,7 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 		RunID:        t.RunID.String(),
 		WorkspaceID:  t.WorkspaceID.String(),
 		TaskCardID:   t.TaskCardID.String(),
+		AgentID:      t.AgentSnapshot.ID.String(),
 		AgentHandle:  t.AgentSnapshot.Handle,
 		AgentName:    t.AgentSnapshot.Name,
 		Instructions: t.AgentSnapshot.Instructions,
