@@ -86,6 +86,7 @@ type Querier interface {
 	SetRunAwaitingApproval(ctx context.Context, id uuid.UUID) error
 	SetRunRunning(ctx context.Context, id uuid.UUID) error
 	SetRunRunningFromApproval(ctx context.Context, id uuid.UUID) error
+	SetRuntimeOnline(ctx context.Context, arg SetRuntimeOnlineParams) error
 	SweepStaleRuns(ctx context.Context) ([]SweepStaleRunsRow, error)
 	TimeoutExpiredApprovals(ctx context.Context) ([]TimeoutExpiredApprovalsRow, error)
 	UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent, error)

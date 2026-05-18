@@ -182,6 +182,20 @@ func (q *Queries) RevokeRuntime(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const setRuntimeOnline = `-- name: SetRuntimeOnline :exec
+UPDATE agent_runtime SET online = $2 WHERE id = $1 AND revoked = false
+`
+
+type SetRuntimeOnlineParams struct {
+	ID     uuid.UUID `json:"id"`
+	Online bool      `json:"online"`
+}
+
+func (q *Queries) SetRuntimeOnline(ctx context.Context, arg SetRuntimeOnlineParams) error {
+	_, err := q.db.Exec(ctx, setRuntimeOnline, arg.ID, arg.Online)
+	return err
+}
+
 const updateRuntimeHeartbeat = `-- name: UpdateRuntimeHeartbeat :exec
 UPDATE agent_runtime
 SET online = $2,

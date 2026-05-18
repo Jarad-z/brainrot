@@ -28,3 +28,6 @@ UPDATE agent_runtime SET online = false
 WHERE online = true
   AND (last_heartbeat IS NULL OR last_heartbeat < now() - INTERVAL '60 seconds')
 RETURNING id, workspace_id;
+
+-- name: SetRuntimeOnline :exec
+UPDATE agent_runtime SET online = $2 WHERE id = $1 AND revoked = false;

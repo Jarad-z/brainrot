@@ -80,3 +80,32 @@ func TestRuntime_HeartbeatUpdatesOnlineAndCapacity(t *testing.T) {
 	got, _ = rt.Get(ctx, r.ID)
 	require.Equal(t, int32(8), got.Capacity)
 }
+
+func TestRuntime_SetOnline_FlipsImmediately(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	authSvc := service.NewAuth(pool, q)
+	wsSvc := service.NewWorkspace(pool, q)
+	rtSvc := service.NewRuntime(pool, q)
+	ctx := context.Background()
+
+	owner, _ := authSvc.Register(ctx, "o@rt-online", "O", "pwpw1234")
+	w, _ := wsSvc.Create(ctx, owner.ID, "W", "rt-online")
+	tok, _, _ := rtSvc.IssueInstallToken(ctx, w.ID, owner.ID, time.Minute)
+	r, _, _ := rtSvc.Register(ctx, tok, "h", "linux", "amd64", "M")
+
+	// Fresh runtime starts offline (no heartbeat yet).
+	got, err := rtSvc.Get(ctx, r.ID)
+	require.NoError(t, err)
+	require.False(t, got.Online)
+
+	// Flip online (simulating WS connect).
+	require.NoError(t, rtSvc.SetOnline(ctx, r.ID, true))
+	got, _ = rtSvc.Get(ctx, r.ID)
+	require.True(t, got.Online)
+
+	// Flip back (simulating WS disconnect).
+	require.NoError(t, rtSvc.SetOnline(ctx, r.ID, false))
+	got, _ = rtSvc.Get(ctx, r.ID)
+	require.False(t, got.Online)
+}
