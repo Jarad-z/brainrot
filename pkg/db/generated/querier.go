@@ -17,7 +17,12 @@ type Querier interface {
 	CancelActiveRunForCard(ctx context.Context, taskCardID uuid.UUID) (CancelActiveRunForCardRow, error)
 	ClaimPendingTasks(ctx context.Context, arg ClaimPendingTasksParams) ([]AgentTaskQueue, error)
 	ClearMessageQueued(ctx context.Context, id uuid.UUID) error
+	// Strip the `queued` metadata flag from every user message on this card.
+	// Used by CancelActiveRun to prevent zombie queued messages from being
+	// resurrected by a future Run.Complete -> promoteQueued.
+	ClearQueuedMessagesForCard(ctx context.Context, taskCardID uuid.UUID) error
 	ConsumeInstallToken(ctx context.Context, arg ConsumeInstallTokenParams) (uuid.UUID, error)
+	CountPendingApprovalsForUser(ctx context.Context, userID uuid.UUID) (int64, error)
 	CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error)
 	CreateApproval(ctx context.Context, arg CreateApprovalParams) (ApprovalRequest, error)
 	CreateInstallToken(ctx context.Context, arg CreateInstallTokenParams) error
@@ -57,10 +62,14 @@ type Querier interface {
 	InsertUserMessage(ctx context.Context, arg InsertUserMessageParams) (Message, error)
 	ListAgentsByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]Agent, error)
 	ListApprovalsByCard(ctx context.Context, taskCardID uuid.UUID) ([]ApprovalRequest, error)
+	ListApprovalsByWorkspace(ctx context.Context, arg ListApprovalsByWorkspaceParams) ([]ListApprovalsByWorkspaceRow, error)
+	ListArtifactsByCard(ctx context.Context, arg ListArtifactsByCardParams) ([]Artifact, error)
 	ListArtifactsByProject(ctx context.Context, arg ListArtifactsByProjectParams) ([]Artifact, error)
 	ListAssetsByProject(ctx context.Context, projectID uuid.UUID) ([]Asset, error)
 	ListMembers(ctx context.Context, workspaceID uuid.UUID) ([]ListMembersRow, error)
 	ListMessagesByCard(ctx context.Context, taskCardID uuid.UUID) ([]Message, error)
+	ListMessagesByCardPaged(ctx context.Context, arg ListMessagesByCardPagedParams) ([]Message, error)
+	ListPendingApprovalsForUser(ctx context.Context, userID uuid.UUID) ([]ListPendingApprovalsForUserRow, error)
 	ListProjectsByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]Project, error)
 	ListRunsByCard(ctx context.Context, taskCardID uuid.UUID) ([]AgentTaskQueue, error)
 	ListRuntimesByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]AgentRuntime, error)
@@ -69,6 +78,7 @@ type Querier interface {
 	MarkMessageQueued(ctx context.Context, id uuid.UUID) error
 	MarkRuntimesStale(ctx context.Context) ([]MarkRuntimesStaleRow, error)
 	NextQueuedMessage(ctx context.Context, taskCardID uuid.UUID) (Message, error)
+	NextSeqForRun(ctx context.Context, taskRunID *uuid.UUID) (int32, error)
 	RevokeRuntime(ctx context.Context, id uuid.UUID) error
 	SetArtifactExcluded(ctx context.Context, arg SetArtifactExcludedParams) error
 	SetRunAwaitingApproval(ctx context.Context, id uuid.UUID) error

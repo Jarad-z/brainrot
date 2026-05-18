@@ -40,6 +40,16 @@ UPDATE agent_task_queue
    AND status IN ('pending','claimed','running','awaiting_approval')
 RETURNING id, runtime_id;
 
+-- name: ClearQueuedMessagesForCard :exec
+-- Strip the `queued` metadata flag from every user message on this card.
+-- Used by CancelActiveRun to prevent zombie queued messages from being
+-- resurrected by a future Run.Complete -> promoteQueued.
+UPDATE message
+   SET metadata = metadata - 'queued'
+ WHERE task_card_id = $1
+   AND role = 'user'
+   AND (metadata->>'queued')::boolean = true;
+
 -- name: GetRun :one
 SELECT * FROM agent_task_queue WHERE id = $1;
 

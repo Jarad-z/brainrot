@@ -7,6 +7,7 @@ package dbgen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -161,6 +162,51 @@ func (q *Queries) ListMessagesByCard(ctx context.Context, taskCardID uuid.UUID) 
 	return items, nil
 }
 
+const listMessagesByCardPaged = `-- name: ListMessagesByCardPaged :many
+SELECT id, task_card_id, role, author_user_id, author_agent_id, content, task_run_id, seq, metadata, created_at FROM message
+ WHERE task_card_id = $1
+   AND ($2::timestamptz IS NULL OR created_at < $2::timestamptz)
+ ORDER BY created_at DESC
+ LIMIT $3::int
+`
+
+type ListMessagesByCardPagedParams struct {
+	TaskCardID uuid.UUID  `json:"task_card_id"`
+	BeforeTs   *time.Time `json:"before_ts"`
+	Lim        int32      `json:"lim"`
+}
+
+func (q *Queries) ListMessagesByCardPaged(ctx context.Context, arg ListMessagesByCardPagedParams) ([]Message, error) {
+	rows, err := q.db.Query(ctx, listMessagesByCardPaged, arg.TaskCardID, arg.BeforeTs, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Message{}
+	for rows.Next() {
+		var i Message
+		if err := rows.Scan(
+			&i.ID,
+			&i.TaskCardID,
+			&i.Role,
+			&i.AuthorUserID,
+			&i.AuthorAgentID,
+			&i.Content,
+			&i.TaskRunID,
+			&i.Seq,
+			&i.Metadata,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markMessageQueued = `-- name: MarkMessageQueued :exec
 UPDATE message
    SET metadata = jsonb_set(metadata, '{queued}', 'true')
@@ -197,4 +243,17 @@ func (q *Queries) NextQueuedMessage(ctx context.Context, taskCardID uuid.UUID) (
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const nextSeqForRun = `-- name: NextSeqForRun :one
+SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq
+  FROM message
+ WHERE task_run_id = $1
+`
+
+func (q *Queries) NextSeqForRun(ctx context.Context, taskRunID *uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, nextSeqForRun, taskRunID)
+	var next_seq int32
+	err := row.Scan(&next_seq)
+	return next_seq, err
 }
