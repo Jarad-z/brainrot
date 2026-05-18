@@ -62,6 +62,9 @@ func (s *Run) AppendAgentMessage(ctx context.Context, runID uuid.UUID, seq int32
 }
 
 // Complete marks the run finished with the given terminal status.
+// If the run is already in a terminal state (canceled, done, failed) this is a
+// no-op: a daemon's late "done" report must not resurrect a run that was
+// already canceled by the user.
 func (s *Run) Complete(ctx context.Context, runID uuid.UUID, status, errStr, sessionID string) error {
 	if status != "done" && status != "failed" && status != "canceled" {
 		return errors.New("invalid status")
@@ -72,6 +75,13 @@ func (s *Run) Complete(ctx context.Context, runID uuid.UUID, status, errStr, ses
 			return nil
 		}
 		return err
+	}
+	// Guard: never overwrite a terminal status. This can happen when the
+	// user cancels a run (setting DB status to "canceled") while the daemon
+	// is still executing; the daemon's subsequent Complete call would
+	// otherwise flip the status back to "done".
+	if run.Status == "canceled" || run.Status == "done" || run.Status == "failed" {
+		return nil
 	}
 	errText := pgtype.Text{}
 	if errStr != "" {
