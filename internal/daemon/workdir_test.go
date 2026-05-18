@@ -71,6 +71,54 @@ func TestPrepareWorkdir_ReusesSameDirAcrossRuns(t *testing.T) {
 	}
 }
 
+func TestGC_RemovesOldCardAgentDirs(t *testing.T) {
+	d, root := newTestDaemon(t)
+	d.Cfg.WorkdirRetention = time.Hour
+
+	oldTime := time.Now().Add(-2 * time.Hour)
+	for i := 0; i < 60; i++ {
+		card := uuid.New().String()[:8]
+		agent := uuid.New().String()[:8]
+		dir := filepath.Join(root, card, agent)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(dir, oldTime, oldTime)
+	}
+	recent := filepath.Join(root, "recentca", "recentag")
+	if err := os.MkdirAll(recent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	d.gcOnce()
+
+	if _, err := os.Stat(recent); err != nil {
+		t.Errorf("recent dir was unexpectedly removed: %v", err)
+	}
+	cards, _ := os.ReadDir(root)
+	totalAgents := 0
+	for _, c := range cards {
+		if !c.IsDir() {
+			continue
+		}
+		ags, _ := os.ReadDir(filepath.Join(root, c.Name()))
+		for _, a := range ags {
+			if a.IsDir() {
+				totalAgents++
+			}
+		}
+	}
+	// 60 old + 1 recent. GC keeps 50 newest unconditionally; the rest are
+	// candidates if mtime < cutoff (oldTime is 2h ago, retention is 1h → all
+	// 60 old dirs are past cutoff). So 11 should be removed.
+	if totalAgents >= 61 {
+		t.Errorf("expected GC to remove some dirs, still have %d", totalAgents)
+	}
+	if totalAgents < 50 {
+		t.Errorf("GC removed too many dirs: %d remaining (should keep at least 50)", totalAgents)
+	}
+}
+
 func TestPrepareWorkdir_LockBlocksConcurrent(t *testing.T) {
 	d, _ := newTestDaemon(t)
 	cardID := uuid.New()
