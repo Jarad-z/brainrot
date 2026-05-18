@@ -44,6 +44,28 @@ func (q *Queries) ClearMessageQueued(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const getMessage = `-- name: GetMessage :one
+SELECT id, task_card_id, role, author_user_id, author_agent_id, content, task_run_id, seq, metadata, created_at FROM message WHERE id = $1
+`
+
+func (q *Queries) GetMessage(ctx context.Context, id uuid.UUID) (Message, error) {
+	row := q.db.QueryRow(ctx, getMessage, id)
+	var i Message
+	err := row.Scan(
+		&i.ID,
+		&i.TaskCardID,
+		&i.Role,
+		&i.AuthorUserID,
+		&i.AuthorAgentID,
+		&i.Content,
+		&i.TaskRunID,
+		&i.Seq,
+		&i.Metadata,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const insertAgentMessage = `-- name: InsertAgentMessage :one
 INSERT INTO message (task_card_id, role, author_agent_id, content, task_run_id, seq)
 VALUES ($1, 'agent', $2, $3, $4, $5)

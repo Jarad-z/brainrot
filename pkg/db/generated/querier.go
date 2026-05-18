@@ -43,6 +43,7 @@ type Querier interface {
 	GetArtifact(ctx context.Context, id uuid.UUID) (Artifact, error)
 	GetAsset(ctx context.Context, id uuid.UUID) (Asset, error)
 	GetMemberRole(ctx context.Context, arg GetMemberRoleParams) (string, error)
+	GetMessage(ctx context.Context, id uuid.UUID) (Message, error)
 	GetProject(ctx context.Context, id uuid.UUID) (Project, error)
 	GetRun(ctx context.Context, id uuid.UUID) (AgentTaskQueue, error)
 	GetRuntime(ctx context.Context, id uuid.UUID) (AgentRuntime, error)

@@ -16,6 +16,9 @@ RETURNING *;
 -- name: ListMessagesByCard :many
 SELECT * FROM message WHERE task_card_id = $1 ORDER BY created_at;
 
+-- name: GetMessage :one
+SELECT * FROM message WHERE id = $1;
+
 -- name: NextSeqForRun :one
 SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq
   FROM message
