@@ -47,6 +47,20 @@ func New(cfg Config, factory func(backend.Task) backend.Backend) (*Daemon, error
 
 func (d *Daemon) Run(ctx context.Context) error {
 	log.Printf("daemon: starting (runtime=%s capacity=%d)", d.Cfg.RuntimeID, d.Cfg.Capacity)
+	// Send an initial heartbeat synchronously before starting the poll loop.
+	// Why: SweepStaleRuns fails any run whose runtime currently has online=false.
+	// On daemon restart after the runtime was marked stale, the poll ticker can
+	// fire and claim a pending run before the heartbeat ticker's first tick
+	// flips online back to true — the sweeper then races the claim and flips
+	// the run to failed/runtime_offline.
+	cap := d.Cfg.Capacity
+	reason := ""
+	if !hasEnoughDiskSpace(d.Cfg.WorkdirRoot) {
+		reason = "disk_full"
+	}
+	if err := d.Client.Heartbeat(ctx, reason == "", 0, &cap, reason); err != nil {
+		log.Printf("initial heartbeat: %v", err)
+	}
 	go d.replayDeadLetter(ctx)
 	go d.heartbeatLoop(ctx)
 	go d.pollLoop(ctx)
