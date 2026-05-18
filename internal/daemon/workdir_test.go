@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,7 +28,7 @@ func TestPrepareWorkdir_PathIsCardSlashAgent(t *testing.T) {
 	cardID := uuid.New()
 	agentID := uuid.New()
 
-	wd, err := d.prepareWorkdir(runID, cardID, agentID)
+	wd, err := d.prepareWorkdir(context.Background(), runID, cardID, agentID)
 	if err != nil {
 		t.Fatalf("prepareWorkdir: %v", err)
 	}
@@ -48,7 +50,7 @@ func TestPrepareWorkdir_ReusesSameDirAcrossRuns(t *testing.T) {
 	cardID := uuid.New()
 	agentID := uuid.New()
 
-	wd1, err := d.prepareWorkdir(uuid.New(), cardID, agentID)
+	wd1, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +59,7 @@ func TestPrepareWorkdir_ReusesSameDirAcrossRuns(t *testing.T) {
 	}
 	releaseWorkdirLock(wd1)
 
-	wd2, err := d.prepareWorkdir(uuid.New(), cardID, agentID)
+	wd2, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +126,7 @@ func TestPrepareWorkdir_LockBlocksConcurrent(t *testing.T) {
 	cardID := uuid.New()
 	agentID := uuid.New()
 
-	wd1, err := d.prepareWorkdir(uuid.New(), cardID, agentID)
+	wd1, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,22 +134,40 @@ func TestPrepareWorkdir_LockBlocksConcurrent(t *testing.T) {
 	// Concurrently attempt a second prepareWorkdir while first holds the lock.
 	// Then release the first lock — the second attempt should succeed within
 	// the prepareWorkdir retry window (default 10s, see workdir.go).
+	//
+	// The second goroutine signals `started` once just before entering
+	// prepareWorkdir. We then poll for a generous window to confirm the
+	// goroutine is blocked in retry (i.e. `done` is still empty) — this is
+	// more robust on slow / overloaded CI than a fixed sleep, because it
+	// gives the scheduler enough time to actually schedule the goroutine
+	// without making the test slower in the common case.
 	type result struct {
 		wd  string
 		err error
 	}
 	done := make(chan result, 1)
+	started := make(chan struct{})
+	var startOnce sync.Once
 	go func() {
-		wd2, err := d.prepareWorkdir(uuid.New(), cardID, agentID)
+		startOnce.Do(func() { close(started) })
+		wd2, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
 		done <- result{wd: wd2, err: err}
 	}()
 
-	// Give the goroutine a moment to try once and be blocked in the retry loop.
-	time.Sleep(300 * time.Millisecond)
-	select {
-	case r := <-done:
-		t.Fatalf("second prepareWorkdir returned before first lock released: wd=%s err=%v", r.wd, r.err)
-	default:
+	<-started
+	// Now wait long enough for the goroutine to fail at least one acquire
+	// and enter its 100ms backoff. We're checking the LOCK works — so the
+	// success criterion is "done is still empty after a generous window".
+	// Use a polling deadline rather than a single sleep: on a healthy
+	// machine this returns immediately at each tick; on a slow CI it gets
+	// a few extra ticks to absorb scheduling jitter.
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		select {
+		case r := <-done:
+			t.Fatalf("second prepareWorkdir returned before first lock released: wd=%s err=%v", r.wd, r.err)
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 
 	releaseWorkdirLock(wd1)
@@ -163,11 +183,55 @@ func TestPrepareWorkdir_LockBlocksConcurrent(t *testing.T) {
 	}
 }
 
+func TestPrepareWorkdir_LockRetryRespectsCtx(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	cardID := uuid.New()
+	agentID := uuid.New()
+
+	wd1, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseWorkdirLock(wd1)
+
+	// Cancellable ctx — cancel it while the second prepareWorkdir is in
+	// its retry loop. The call must return promptly with ctx.Err wrapped,
+	// not wait the full 10s timeout.
+	ctx, cancel := context.WithCancel(context.Background())
+
+	type result struct {
+		err     error
+		elapsed time.Duration
+	}
+	done := make(chan result, 1)
+	go func() {
+		t0 := time.Now()
+		_, err := d.prepareWorkdir(ctx, uuid.New(), cardID, agentID)
+		done <- result{err: err, elapsed: time.Since(t0)}
+	}()
+
+	// Let the goroutine reach the retry loop, then cancel.
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+
+	select {
+	case r := <-done:
+		if r.err == nil {
+			t.Fatal("expected prepareWorkdir to fail after ctx cancel")
+		}
+		if r.elapsed > 2*time.Second {
+			t.Errorf("prepareWorkdir took %s after cancel; expected <2s", r.elapsed)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("prepareWorkdir did not return within 3s of ctx cancel")
+	}
+}
+
 func TestScanNewFiles_OnlyDiffSinceSnapshot(t *testing.T) {
 	d, _ := newTestDaemon(t)
 	cardID := uuid.New()
 	agentID := uuid.New()
-	wd, err := d.prepareWorkdir(uuid.New(), cardID, agentID)
+	wd, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +275,7 @@ func TestScanNewFiles_OnlyDiffSinceSnapshot(t *testing.T) {
 
 func TestScanNewFiles_SkipsClaudeHomeAndDotFiles(t *testing.T) {
 	d, _ := newTestDaemon(t)
-	wd, err := d.prepareWorkdir(uuid.New(), uuid.New(), uuid.New())
+	wd, err := d.prepareWorkdir(context.Background(), uuid.New(), uuid.New(), uuid.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +333,7 @@ func TestPrepareWorkdir_InputsAlwaysFresh(t *testing.T) {
 	cardID := uuid.New()
 	agentID := uuid.New()
 
-	wd1, err := d.prepareWorkdir(uuid.New(), cardID, agentID)
+	wd1, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +343,7 @@ func TestPrepareWorkdir_InputsAlwaysFresh(t *testing.T) {
 	}
 	releaseWorkdirLock(wd1)
 
-	wd2, err := d.prepareWorkdir(uuid.New(), cardID, agentID)
+	wd2, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}

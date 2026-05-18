@@ -16,7 +16,7 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 	d.runs.Store(t.RunID, run)
 	defer d.runs.Delete(t.RunID)
 
-	wd, err := d.prepareWorkdir(t.RunID, t.TaskCardID, t.AgentSnapshot.ID)
+	wd, err := d.prepareWorkdir(ctx, t.RunID, t.TaskCardID, t.AgentSnapshot.ID)
 	if err != nil {
 		log.Printf("handleTask: prepareWorkdir run=%s: %v", t.RunID, err)
 		_ = d.Client.Complete(ctx, t.RunID, protocol.CompleteReq{Status: "failed", Error: err.Error()})

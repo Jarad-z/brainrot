@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,9 +28,14 @@ import (
 //
 // runID is not used in the path but kept in the signature for log/error context.
 //
-// Caller MUST releaseWorkdirLock(wd) when the run completes (typically a defer
-// in runner.handleTask).
-func (d *Daemon) prepareWorkdir(runID, taskCardID, agentID uuid.UUID) (string, error) {
+// Lock release contract: the canonical release is an explicit releaseWorkdirLock
+// call in runner.handleTask just before Complete() — see the comment there for
+// why ordering matters. handleTask also keeps a defer fallback that releases
+// the lock if it wasn't released explicitly (panics / early returns).
+//
+// ctx is observed during the lock-acquisition retry loop so daemon shutdown
+// doesn't block for the full retry window.
+func (d *Daemon) prepareWorkdir(ctx context.Context, runID, taskCardID, agentID uuid.UUID) (string, error) {
 	cardShort := taskCardID.String()[:8]
 	agentShort := agentID.String()[:8]
 	wd := filepath.Join(d.Cfg.WorkdirRoot, cardShort, agentShort, "workdir")
@@ -38,10 +44,10 @@ func (d *Daemon) prepareWorkdir(runID, taskCardID, agentID uuid.UUID) (string, e
 	}
 	// Retry the lock briefly: the prior run on this (card, agent) may have
 	// finished server-side (cancel or done) but still be unwinding its
-	// handleTask on the daemon — between Complete and the deferred lock
-	// release, the server may already have promoted/created the next run
-	// that this daemon then claims. A short retry window absorbs that
-	// race; if it persists, we fail.
+	// handleTask on the daemon — between Complete returning to the server
+	// and the lock being released, the server may already have promoted /
+	// created the next run that this daemon then claims. A short retry
+	// window absorbs that race; if it persists, we fail.
 	const (
 		lockTimeout = 10 * time.Second
 		lockBackoff = 100 * time.Millisecond
@@ -57,7 +63,11 @@ func (d *Daemon) prepareWorkdir(runID, taskCardID, agentID uuid.UUID) (string, e
 			return "", fmt.Errorf("run %s: workdir busy for (card=%s, agent=%s) after %s: %w",
 				runID, cardShort, agentShort, lockTimeout, lockErr)
 		}
-		time.Sleep(lockBackoff)
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("run %s: workdir lock wait interrupted: %w", runID, ctx.Err())
+		case <-time.After(lockBackoff):
+		}
 	}
 	inputs := filepath.Join(wd, "inputs")
 	if err := os.RemoveAll(inputs); err != nil {
