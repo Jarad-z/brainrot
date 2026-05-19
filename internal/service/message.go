@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zhangtema/brainrot/internal/events"
+	"github.com/zhangtema/brainrot/internal/wire"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
@@ -161,7 +162,7 @@ func (s *Message) AppendUser(ctx context.Context, caller, cardID uuid.UUID, text
 	if s.bus != nil {
 		s.bus.Publish(events.Event{
 			Type: events.MessageAppended, Scope: "task", ID: cardID,
-			Payload: map[string]any{"message": msg, "runs": runs},
+			Payload: map[string]any{"message": wire.ToMessageView(msg), "runs": runs},
 		})
 	}
 	return msg, runs, nil

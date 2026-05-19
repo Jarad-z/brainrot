@@ -80,3 +80,84 @@ func TestMembers_ListUpdateRemove(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, dresp.StatusCode)
 	_ = dbgen.ListMembersRow{}
 }
+
+func TestMember_Leave_EditorReturns204(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	authSvc := service.NewAuth(pool, q)
+	wsSvc := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	owner, err := authSvc.Register(ctx, "leave-h-o@x", "O", "pwpw1234")
+	require.NoError(t, err)
+	editor, err := authSvc.Register(ctx, "leave-h-e@x", "E", "pwpw1234")
+	require.NoError(t, err)
+	w, err := wsSvc.Create(ctx, owner.ID, "W", "leave-h-editor")
+	require.NoError(t, err)
+	require.NoError(t, wsSvc.AddMember(ctx, w.ID, owner.ID, editor.ID, service.RoleEditor))
+
+	r := chi.NewRouter()
+	ah := &handler.AuthHandler{Svc: authSvc}
+	mh := &handler.MemberHandler{Svc: wsSvc}
+	r.Post("/api/v1/auth/login", ah.Login)
+	r.Group(func(r chi.Router) {
+		r.Use(middleware.RequireSession(authSvc))
+		// "me" literal registered BEFORE the {user_id} variant
+		r.Delete("/api/v1/workspaces/{ws_id}/members/me", mh.Leave)
+		r.Delete("/api/v1/workspaces/{ws_id}/members/{user_id}", mh.Remove)
+	})
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+	cookies := loginCookies(t, srv, "leave-h-e@x", "pwpw1234")
+
+	req, _ := http.NewRequest("DELETE", srv.URL+"/api/v1/workspaces/"+w.ID.String()+"/members/me", nil)
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusNoContent, resp.StatusCode)
+
+	_, err = wsSvc.RoleFor(ctx, w.ID, editor.ID)
+	require.ErrorIs(t, err, service.ErrNotMember)
+}
+
+func TestMember_Leave_LastOwnerReturns409(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	authSvc := service.NewAuth(pool, q)
+	wsSvc := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	owner, err := authSvc.Register(ctx, "leave-h-solo@x", "O", "pwpw1234")
+	require.NoError(t, err)
+	w, err := wsSvc.Create(ctx, owner.ID, "W", "leave-h-solo")
+	require.NoError(t, err)
+
+	r := chi.NewRouter()
+	ah := &handler.AuthHandler{Svc: authSvc}
+	mh := &handler.MemberHandler{Svc: wsSvc}
+	r.Post("/api/v1/auth/login", ah.Login)
+	r.Group(func(r chi.Router) {
+		r.Use(middleware.RequireSession(authSvc))
+		r.Delete("/api/v1/workspaces/{ws_id}/members/me", mh.Leave)
+	})
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+	cookies := loginCookies(t, srv, "leave-h-solo@x", "pwpw1234")
+
+	req, _ := http.NewRequest("DELETE", srv.URL+"/api/v1/workspaces/"+w.ID.String()+"/members/me", nil)
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusConflict, resp.StatusCode)
+
+	// Verify still owner.
+	role, err := wsSvc.RoleFor(ctx, w.ID, owner.ID)
+	require.NoError(t, err)
+	require.Equal(t, service.RoleOwner, role)
+}

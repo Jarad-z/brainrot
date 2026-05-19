@@ -28,6 +28,20 @@ func (q *Queries) AddMember(ctx context.Context, arg AddMemberParams) error {
 	return err
 }
 
+const countWorkspaceOwners = `-- name: CountWorkspaceOwners :one
+SELECT COUNT(*)::int AS n
+  FROM workspace_member
+ WHERE workspace_id = $1
+   AND role = 'owner'
+`
+
+func (q *Queries) CountWorkspaceOwners(ctx context.Context, workspaceID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, countWorkspaceOwners, workspaceID)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
 const createWorkspace = `-- name: CreateWorkspace :one
 INSERT INTO workspace (name, slug, owner_id) VALUES ($1, $2, $3) RETURNING id, name, slug, owner_id, created_at, updated_at
 `

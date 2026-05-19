@@ -92,3 +92,27 @@ func (h *MemberHandler) Remove(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// Leave removes the caller from wsID. The path uses the literal segment "me"
+// rather than the caller's UUID so the intent is explicit and no role check
+// against the owner-only Remove path is needed.
+func (h *MemberHandler) Leave(w http.ResponseWriter, r *http.Request) {
+	wsID, err := uuid.Parse(chi.URLParam(r, "ws_id"))
+	if err != nil {
+		http.Error(w, "bad ws_id", http.StatusBadRequest)
+		return
+	}
+	caller := middleware.MustUserID(r.Context())
+	if err := h.Svc.LeaveWorkspace(r.Context(), wsID, caller); err != nil {
+		switch {
+		case errors.Is(err, service.ErrLastOwner):
+			http.Error(w, err.Error(), http.StatusConflict)
+		case errors.Is(err, service.ErrForbidden):
+			http.Error(w, err.Error(), http.StatusForbidden)
+		default:
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

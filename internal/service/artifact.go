@@ -72,3 +72,59 @@ func (a *Artifact) UploadFromDaemon(ctx context.Context, runID uuid.UUID, filena
 	}
 	return row.ID, nil
 }
+
+// Get returns the artifact if caller is a member of the project's workspace.
+// Returns "artifact not found" for unknown IDs and ErrForbidden for non-members.
+func (a *Artifact) Get(ctx context.Context, caller, artifactID uuid.UUID) (dbgen.Artifact, error) {
+	art, err := a.q.GetArtifact(ctx, artifactID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dbgen.Artifact{}, errors.New("artifact not found")
+		}
+		return dbgen.Artifact{}, err
+	}
+	proj, err := a.q.GetProject(ctx, art.ProjectID)
+	if err != nil {
+		return dbgen.Artifact{}, err
+	}
+	if _, err := a.q.GetMemberRole(ctx, dbgen.GetMemberRoleParams{
+		WorkspaceID: proj.WorkspaceID, UserID: caller,
+	}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dbgen.Artifact{}, ErrForbidden
+		}
+		return dbgen.Artifact{}, err
+	}
+	return art, nil
+}
+
+// SetExcluded toggles artifact.excluded. Owner+editor only; viewer → ErrForbidden;
+// unknown artifact → "artifact not found".
+func (a *Artifact) SetExcluded(ctx context.Context, caller, artifactID uuid.UUID, excluded bool) error {
+	art, err := a.q.GetArtifact(ctx, artifactID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errors.New("artifact not found")
+		}
+		return err
+	}
+	proj, err := a.q.GetProject(ctx, art.ProjectID)
+	if err != nil {
+		return err
+	}
+	role, err := a.q.GetMemberRole(ctx, dbgen.GetMemberRoleParams{
+		WorkspaceID: proj.WorkspaceID, UserID: caller,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrForbidden
+		}
+		return err
+	}
+	if role != RoleOwner && role != RoleEditor {
+		return ErrForbidden
+	}
+	return a.q.SetArtifactExcluded(ctx, dbgen.SetArtifactExcludedParams{
+		ID: artifactID, Excluded: excluded,
+	})
+}
