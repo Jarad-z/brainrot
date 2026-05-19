@@ -2,12 +2,51 @@
 
 **状态：** 提案，待评审
 **日期：** 2026-05-18
-**关联文档：** [`prompt-redundancy-tradeoffs.md`](./prompt-redundancy-tradeoffs.md)
+**关联文档：** [`prompt-redundancy-tradeoffs.md`](./prompt-redundancy-tradeoffs.md)、[`agent-instructions-and-skills-proposal.md`](./agent-instructions-and-skills-proposal.md)、[`three-proposals-revision-spec.md`](./three-proposals-revision-spec.md)
 **关联代码：** `internal/daemon/workdir.go`、`internal/daemon/backend/claude/claude.go`、`internal/daemon/workdir_gc.go`
 
 ---
 
+> **阅读顺序建议（三篇相关提案）**
+>
+> 1. 先读 [`three-proposals-revision-spec.md`](./three-proposals-revision-spec.md) 了解整体顺序
+> 2. 所有动作的前置条件：**Phase 0 验证假设**（见本文 §0），一行日志的事
+> 3. 三篇提案的依赖：
+>    - 方案 A (instructions as CLAUDE.md) ── 任意时间可做
+>    - **本提案 (per-card-workdir)** ── 依赖 Phase 0 结论
+>    - prompt-redundancy 路径 1/2 ── 依赖本提案落地
+>    - agent skills 方案 B ── 共享本提案的 `seedIsolatedHome` 改动
+
+---
+
+## 0. P0：先验证假设（动代码之前的硬前置）
+
+**在动本提案任何代码之前**，先用一行日志确认 `--resume` 当前确实没在工作。否则本提案的整个动机就站不住。
+
+在 `internal/daemon/backend/claude/stream.go` 解析 system init 事件那里加：
+
+```go
+log.Printf("claude session: requested_resume=%q actual_session=%q match=%v",
+    requestedSessionID, sys.SessionID, requestedSessionID == sys.SessionID)
+```
+
+跑一次连续 `@agent` mention 同一张 card 的场景。
+
+**预测**：第二次 run 的 `requested_resume` 跟 `actual_session` **不相等**（Claude CLI 静默起新 session）。
+
+- 如果预测对 → 本提案 §1-§7 全部成立，继续推进
+- 如果预测错（两者相等）→ 我对文档的解读有偏，停下来重新研究，**本提案 §3 全部不要动**
+
+顺便测一下 `--append-system-prompt` 在 `--resume` 模式下是否会保留 instructions（关系到 prompt-redundancy 提案的优化空间）。
+
+---
+
 ## TL;DR
+
+> **Resolved 2026-05-19:** per-card-workdir 落地后，prompt-redundancy 走 Path A
+> 已完成：buildPrompt 在 task.SessionID != "" 时跳过 history 拼接，
+> ClaimedTask.History 已接通到 backend.Task。
+> 详见 [`./superpowers/plans/2026-05-19-prompt-redundancy.md`](./superpowers/plans/2026-05-19-prompt-redundancy.md)。
 
 把 daemon 的 workdir 隔离粒度从**每个 run 一个新目录**改成**每张 task_card 上的每个 agent 一个固定目录**。这样：
 
@@ -181,12 +220,18 @@ func (d *Daemon) prepareWorkdir(runID, taskCardID uuid.UUID) (string, error) {
 }
 
 // 改成
-func (d *Daemon) prepareWorkdir(taskCardID, agentID uuid.UUID) (string, error) {
+func (d *Daemon) prepareWorkdir(runID, taskCardID, agentID uuid.UUID) (string, error) {
+    // runID 不参与路径，但保留下来供日志/错误信息使用：
+    //   "run X failed to prepare workdir for (card Y, agent Z)"
     cardShort := taskCardID.String()[:8]
     agentShort := agentID.String()[:8]
     wd := filepath.Join(d.Cfg.WorkdirRoot, cardShort, agentShort, "workdir")
     if err := os.MkdirAll(wd, 0o755); err != nil {
         return "", err
+    }
+    // 加文件锁防并发（见 §3.4）
+    if err := acquireWorkdirLock(wd); err != nil {
+        return "", fmt.Errorf("run %s: workdir busy (concurrent run on same card+agent?): %w", runID, err)
     }
     // inputs/ 每次 run 前清空重建（project assets 是 per-run 决策）
     inputsDir := filepath.Join(wd, "inputs")
@@ -202,7 +247,18 @@ func (d *Daemon) prepareWorkdir(taskCardID, agentID uuid.UUID) (string, error) {
 
 注意：**`inputs/` 仍是 per-run 重置**，因为它代表"这次 run 用到的 project assets"，不该跨 run 累积。
 
-签名变了 → caller (`runner.go` 或类似位置) 需要传 agent_id 进来。看 `ClaimedTask`：
+### 3.1.a 调用点清单（避免漏改导致编译失败）
+
+`prepareWorkdir` 当前的 caller 只有一个（在 `internal/daemon/runner.go`），但落地时要明确扫一遍：
+
+```bash
+# 落地前在仓库根跑一次
+grep -rn "prepareWorkdir(" internal/ cmd/
+```
+
+每个 caller 都得改成传 `runID, taskCardID, agentID` 三参数。
+
+签名变了 → caller 需要传 agent_id 进来。看 `ClaimedTask`：
 
 ```go
 type ClaimedTask struct {
@@ -239,7 +295,14 @@ func (d *Daemon) scanNewFiles(workdir string) ([]string, error) {
 | B. 时间戳基准 | 记下 run 开始时间 `t0`，结束后只收 `mtime >= t0` 的文件 | 简单，但依赖文件系统时间戳精度，并发 run 在同一目录会互相干扰（虽然同 (card, agent) 不会并发，见 §3.4） |
 | C. 文件系统监听 | 用 `fsnotify` 监听 workdir，run 启动后收到的所有 create/modify 事件就是新文件 | 精确，但复杂、跨平台行为不一、对大量小文件可能漏事件 |
 
-**推荐方案 A**：跟"per-(card, agent) 不并发"的约束（见 §3.4）配合时，简单可靠。
+**推荐方案 A + 白名单语义**：跟"per-(card, agent) 不并发"的约束（见 §3.4）配合时，简单可靠。
+
+但只 snapshot 还不够，必须配合**白名单语义**显式排除 Claude CLI 自己写的私有状态目录，否则：
+
+- `.claude_home/` 下的 session jsonl 每次 mtime 都更新 → 会被当 artifact 上传到后端
+- Claude CLI 可能在 cwd 下写其他 dotfile / 缓存目录
+
+具体规则改成"**只收 cwd 根目录下不以 `.` 开头的 regular 文件 + 约定的输出子目录**"：
 
 ```go
 type WorkdirSnapshot map[string]struct {
@@ -249,9 +312,20 @@ type WorkdirSnapshot map[string]struct {
 
 func snapshotWorkdir(wd string) (WorkdirSnapshot, error) { ... }
 func diffSnapshot(before, after WorkdirSnapshot) []string { ... }
+
+// 显式排除的 path 前缀（相对 workdir）
+var artifactSkipPrefixes = []string{
+    "inputs",       // project assets，不是产出
+    ".claude_home", // Claude CLI 私有 HOME，含 session jsonl
+    ".brainrot_lock", // workdir 锁文件（见 §3.4）
+}
+
+// 命中以下任一条件就 skip：
+//   1. 路径在 artifactSkipPrefixes 任一前缀下
+//   2. 文件名以 . 开头（保险起见排除所有 dotfile）
 ```
 
-run 启动前 snapshot，结束后再 snapshot，diff 出来的就是本次产出。
+run 启动前 snapshot，结束后再 snapshot，diff 出来的就是本次产出。**实施前需要观察一次现网 Claude 实际产物分布**，确认白名单规则不会误杀正常产出（比如有些 agent 可能会写 `.gitignore` 这种合法的 dotfile —— 那种情况下要把它们移到 `outputs/` 之类约定子目录）。
 
 ### 3.3 `seedIsolatedHome` 改成幂等
 
@@ -316,6 +390,26 @@ DB 上的 partial unique index 也强制了这一点（E2E 报告 `TestE2E_Multi
 
 需要做的：在 workdir.go 文档注释里把这条依赖**写明**，防止以后有人放松 DB 约束时无意打破假设。
 
+#### 3.4.1 额外加一道文件锁（推荐）
+
+只靠 DB 约束太薄。建议在 `prepareWorkdir` 里再加一道**文件锁**作为兜底：
+
+```go
+// <workdir>/.brainrot_lock，进程 crash 后由 OS 自动释放
+func acquireWorkdirLock(wd string) error {
+    lockPath := filepath.Join(wd, ".brainrot_lock")
+    // Linux/macOS: syscall.Flock + LOCK_EX | LOCK_NB
+    // Windows: LockFileEx with LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY
+    ...
+}
+```
+
+加锁失败立即 fail（不阻塞等待）。哪怕 DB 约束被人改坏，第二个并发 run 也会在 `prepareWorkdir` 里直接退出，不会把同一份 session jsonl / 工作文件写花。
+
+**已知风险**：Windows 上反病毒软件可能会临时持有文件句柄。落地前需要小范围验证锁拿不到的频率。
+
+锁文件本身在 §3.2 `scanNewFiles` 的白名单里已经排除了，不会被当 artifact。
+
 ### 3.5 清理策略
 
 `internal/daemon/workdir_gc.go` 目前是按 run 清理。需要改成：
@@ -323,8 +417,10 @@ DB 上的 partial unique index 也强制了这一点（E2E 报告 `TestE2E_Multi
 | 触发 | 清理什么 |
 |---|---|
 | run 完成 | 不动（workdir 跨 run 持久） |
+| **workspace 删除** | **级联清该 workspace 下所有 card 的所有 (card, agent) 目录** |
 | card 被归档 / 删除 | 清整张 card 下所有 (card, agent)/ 目录 |
 | agent 被归档 / 删除 | 清那个 agent 在所有 card 下的目录 |
+| **agent 绑定的 runtime 改了** | 清该 agent 在所有 card 下的目录（新 runtime 上没旧 session，强制重建） |
 | 长时间未活动 | LRU 清理（比如 30 天没新 run 的 (card, agent) 目录可清） |
 | 磁盘紧张 | 优先清最旧的、非 active 的 (card, agent) |
 
@@ -474,7 +570,11 @@ log.Printf("claude session: requested_resume=%q actual_session=%q match=%v",
 1. **第一次跑该 agent 时怎么处理 workdir 残留？**
    - 比如 (card_X, agent_A) 第一次跑，workdir 不存在 → 创建空目录，没问题
    - (card_X, agent_A) 之前跑过几轮，现在又跑 → 复用，但要不要清掉某些临时文件？
-   - 倾向：什么都不清，让 agent 自己看到完整历史状态（包括它之前留下的文件）
+   - **明确分三层**：
+     - **Claude 私有状态**（`.claude_home/`）：**不清**，让 session 续上
+     - **agent 产出文件**（cwd 根下的工作文件）：**保留**，让 agent 看到自己上次留下的东西
+     - **`inputs/`**：**每次清空重建**（§3.1 已实现）
+   - 这样分层后实施者不会把"什么都不清"误读成"连 inputs 也不清"
 
 2. **Owner 编辑了 agent 配置后怎么办？**
    - 当前 `agent_snapshot` 入队时冻结，所以 daemon 拿到的 instructions 仍是入队那一刻的版本
