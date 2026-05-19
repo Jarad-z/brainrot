@@ -100,6 +100,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Get("/tasks/{task_id}/messages", gh.ListTaskMessagesPaged)
 			r.Post("/tasks/{task_id}/messages", mh.Append)
 			r.Get("/tasks/{task_id}/artifacts", gh.ListTaskArtifacts)
+			r.Patch("/artifacts/{artifact_id}", (&handler.ArtifactHandler{Svc: d.Artifact}).PatchExcluded)
 			r.Get("/tasks/{task_id}/runs", (&handler.RunsHandler{Svc: d.Run, Gap: gh}).List)
 			r.Get("/tasks/{task_id}/approvals", gh.ListTaskApprovals)
 			r.Post("/projects/{project_id}/assets", asth.Upload)
