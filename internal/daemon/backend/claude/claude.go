@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -100,6 +101,7 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 1<<20), 16<<20)
+	loggedResume := false
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		if len(line) == 0 {
@@ -110,6 +112,11 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 			continue
 		}
 		if sess != "" {
+			if !loggedResume {
+				log.Printf("claude session: requested_resume=%q actual_session=%q match=%v",
+					task.SessionID, sess, task.SessionID != "" && task.SessionID == sess)
+				loggedResume = true
+			}
 			c.mu.Lock()
 			c.sessionID = sess
 			c.mu.Unlock()
@@ -173,7 +180,10 @@ func buildPrompt(task backend.Task) string {
 	if task.Instructions != "" {
 		out += "# System instructions\n" + task.Instructions + "\n\n"
 	}
-	if len(task.History) > 0 {
+	// History is only included for fresh sessions. When resuming
+	// (SessionID != ""), the Claude CLI rehydrates the conversation
+	// from local jsonl, so re-sending history would duplicate context.
+	if task.SessionID == "" && len(task.History) > 0 {
 		out += "# Recent history\n"
 		for _, h := range task.History {
 			out += "[" + h.Role + "] " + h.Content + "\n"
