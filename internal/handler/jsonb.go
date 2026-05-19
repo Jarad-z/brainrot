@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
+	"github.com/zhangtema/brainrot/internal/wire"
 )
 
 // AgentView mirrors dbgen.Agent but with the three jsonb columns decoded into
@@ -81,51 +82,9 @@ func toAgentViews(agents []dbgen.Agent) []AgentView {
 	return out
 }
 
-// MessageView is the same idea for messages: content and metadata are decoded
-// jsonb so they appear as real objects in the wire JSON.
-type MessageView struct {
-	ID            uuid.UUID      `json:"id"`
-	TaskCardID    uuid.UUID      `json:"task_card_id"`
-	Role          string         `json:"role"`
-	AuthorUserID  *uuid.UUID     `json:"author_user_id"`
-	AuthorAgentID *uuid.UUID     `json:"author_agent_id"`
-	Content       map[string]any `json:"content"`
-	TaskRunID     *uuid.UUID     `json:"task_run_id"`
-	Seq           pgtype.Int4    `json:"seq"`
-	Metadata      map[string]any `json:"metadata"`
-	CreatedAt     time.Time      `json:"created_at"`
-}
+// MessageView is re-exported from internal/wire so both handler (REST) and
+// service (WS) layers can produce identical wire shapes.
+type MessageView = wire.MessageView
 
-func toMessageView(m dbgen.Message) MessageView {
-	v := MessageView{
-		ID:            m.ID,
-		TaskCardID:    m.TaskCardID,
-		Role:          m.Role,
-		AuthorUserID:  m.AuthorUserID,
-		AuthorAgentID: m.AuthorAgentID,
-		TaskRunID:     m.TaskRunID,
-		Seq:           m.Seq,
-		CreatedAt:     m.CreatedAt,
-	}
-	if len(m.Content) > 0 {
-		_ = json.Unmarshal(m.Content, &v.Content)
-	}
-	if v.Content == nil {
-		v.Content = map[string]any{}
-	}
-	if len(m.Metadata) > 0 {
-		_ = json.Unmarshal(m.Metadata, &v.Metadata)
-	}
-	if v.Metadata == nil {
-		v.Metadata = map[string]any{}
-	}
-	return v
-}
-
-func toMessageViews(msgs []dbgen.Message) []MessageView {
-	out := make([]MessageView, 0, len(msgs))
-	for _, m := range msgs {
-		out = append(out, toMessageView(m))
-	}
-	return out
-}
+func toMessageView(m dbgen.Message) MessageView      { return wire.ToMessageView(m) }
+func toMessageViews(msgs []dbgen.Message) []MessageView { return wire.ToMessageViews(msgs) }
