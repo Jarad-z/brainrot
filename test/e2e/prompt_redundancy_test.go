@@ -174,13 +174,21 @@ func TestE2E_HistoryNotRetransmittedOnResume(t *testing.T) {
 		"second run must receive the resume SessionID end-to-end; "+
 			"claude.buildPrompt relies on this to omit the history block")
 
-	// Defense in depth: runner.go does not currently populate Task.History
-	// (only SessionID). Assert this stays true — if History ever starts
-	// being passed in, the resume path in buildPrompt must continue to
-	// skip it. This guards against a regression where someone wires
-	// History through without revisiting the resume logic.
-	require.Empty(t, tasks[1].History,
-		"second run's task.History must be empty so buildPrompt's "+
-			"resume branch (SessionID!=\"\") trivially produces a "+
-			"history-free prompt")
+	// runner.go now wires ClaimedTask.History through to backend.Task
+	// (see toBackendHistory in internal/daemon/runner.go). The server
+	// always sends recent history in the claim payload — so on resume
+	// the daemon DOES receive a non-empty History slice. The contract
+	// that makes the resume cheap is enforced inside claude.buildPrompt:
+	// when SessionID != "" it skips rendering the history block,
+	// regardless of how many messages are in Task.History.
+	//
+	// We therefore assert the live contract is SessionID-driven (above)
+	// and just sanity-check that history IS being plumbed through on
+	// resume — a regression to "History always nil" would silently
+	// strip context from the fresh-session branch and is worth catching.
+	require.NotEmpty(t, tasks[1].History,
+		"second run's task.History should be populated end-to-end; "+
+			"buildPrompt skips it via the SessionID!=\"\" guard, but "+
+			"the wire-level plumbing must still deliver it (so the "+
+			"fresh-session branch keeps working)")
 }

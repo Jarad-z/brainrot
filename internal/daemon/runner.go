@@ -54,6 +54,7 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 		MCPConfig:    t.AgentSnapshot.MCPConfig,
 		SessionID:    t.SessionID,
 		TriggerText:  t.TriggerText,
+		History:      toBackendHistory(t.History),
 	}
 	b := d.BackendFactory(bt)
 
@@ -151,4 +152,19 @@ func (d *Daemon) handlePermissionRequest(ctx context.Context, runID uuid.UUID, e
 	case decision := <-ch:
 		b.WriteApproval(p.ToolUseID, decision)
 	}
+}
+
+// toBackendHistory maps wire-format history messages to the backend's
+// history shape. The wire format carries an Author (display name) that
+// the backend does not need — Role already discriminates user vs agent
+// for the LLM, and Author is purely a UI affordance.
+func toBackendHistory(in []protocol.HistoryMessage) []backend.HistoryMessage {
+	if in == nil {
+		return nil
+	}
+	out := make([]backend.HistoryMessage, len(in))
+	for i, h := range in {
+		out[i] = backend.HistoryMessage{Role: h.Role, Content: h.Content}
+	}
+	return out
 }
