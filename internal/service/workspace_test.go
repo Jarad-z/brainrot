@@ -160,3 +160,58 @@ func TestWorkspace_Update_NameAndSlug(t *testing.T) {
 	_, err = ws.Update(ctx, w.ID, editor.ID, &newName, nil)
 	require.ErrorIs(t, err, service.ErrForbidden)
 }
+
+func TestWorkspace_LeaveWorkspace_EditorLeaves(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	auth := service.NewAuth(pool, q)
+	ws := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	owner, err := auth.Register(ctx, "leave-o@x", "O", "pwpw1234")
+	require.NoError(t, err)
+	editor, err := auth.Register(ctx, "leave-e@x", "E", "pwpw1234")
+	require.NoError(t, err)
+	w, err := ws.Create(ctx, owner.ID, "W", "leave-editor")
+	require.NoError(t, err)
+	require.NoError(t, ws.AddMember(ctx, w.ID, owner.ID, editor.ID, service.RoleEditor))
+
+	require.NoError(t, ws.LeaveWorkspace(ctx, w.ID, editor.ID))
+
+	_, err = ws.RoleFor(ctx, w.ID, editor.ID)
+	require.ErrorIs(t, err, service.ErrNotMember)
+}
+
+func TestWorkspace_LeaveWorkspace_LastOwnerBlocked(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	auth := service.NewAuth(pool, q)
+	ws := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	owner, err := auth.Register(ctx, "leave-solo@x", "O", "pwpw1234")
+	require.NoError(t, err)
+	w, err := ws.Create(ctx, owner.ID, "W", "leave-last-owner")
+	require.NoError(t, err)
+
+	err = ws.LeaveWorkspace(ctx, w.ID, owner.ID)
+	require.ErrorIs(t, err, service.ErrLastOwner)
+}
+
+func TestWorkspace_LeaveWorkspace_NonMemberForbidden(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	auth := service.NewAuth(pool, q)
+	ws := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	owner, err := auth.Register(ctx, "leave-o2@x", "O", "pwpw1234")
+	require.NoError(t, err)
+	outsider, err := auth.Register(ctx, "leave-out@x", "X", "pwpw1234")
+	require.NoError(t, err)
+	w, err := ws.Create(ctx, owner.ID, "W", "leave-non-member")
+	require.NoError(t, err)
+
+	err = ws.LeaveWorkspace(ctx, w.ID, outsider.ID)
+	require.ErrorIs(t, err, service.ErrForbidden)
+}

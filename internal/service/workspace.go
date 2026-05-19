@@ -17,6 +17,7 @@ var (
 	ErrInvalidArg    = errors.New("invalid argument")
 	ErrUserNotFound  = errors.New("user: not found")
 	ErrAlreadyMember = errors.New("user is already a member of this workspace")
+	ErrLastOwner     = errors.New("workspace: cannot leave as last owner")
 )
 
 const (
@@ -206,6 +207,28 @@ func (s *Workspace) Update(ctx context.Context, wsID, caller uuid.UUID, name, sl
 		return dbgen.Workspace{}, err
 	}
 	return row, nil
+}
+
+// LeaveWorkspace removes the caller from wsID. Caller must currently be a
+// member (ErrForbidden if not). If caller is the sole remaining owner the
+// call is rejected with ErrLastOwner to prevent orphaning the workspace.
+func (s *Workspace) LeaveWorkspace(ctx context.Context, wsID, caller uuid.UUID) error {
+	role, err := s.RoleFor(ctx, wsID, caller)
+	if err != nil {
+		return ErrForbidden
+	}
+	if role == RoleOwner {
+		n, err := s.q.CountWorkspaceOwners(ctx, wsID)
+		if err != nil {
+			return err
+		}
+		if n <= 1 {
+			return ErrLastOwner
+		}
+	}
+	return s.q.DeleteMember(ctx, dbgen.DeleteMemberParams{
+		WorkspaceID: wsID, UserID: caller,
+	})
 }
 
 // ListRuntimes returns daemon runtimes for the workspace if caller is a member.
