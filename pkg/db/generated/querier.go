@@ -24,6 +24,7 @@ type Querier interface {
 	ClearQueuedMessagesForCard(ctx context.Context, taskCardID uuid.UUID) error
 	ConsumeInstallToken(ctx context.Context, arg ConsumeInstallTokenParams) (uuid.UUID, error)
 	CountPendingApprovalsForUser(ctx context.Context, userID uuid.UUID) (int64, error)
+	CountWorkspaceOwners(ctx context.Context, workspaceID uuid.UUID) (int32, error)
 	CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error)
 	CreateApproval(ctx context.Context, arg CreateApprovalParams) (ApprovalRequest, error)
 	CreateInstallToken(ctx context.Context, arg CreateInstallTokenParams) error

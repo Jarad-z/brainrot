@@ -41,3 +41,9 @@ UPDATE workspace
        updated_at = now()
  WHERE id = $1
 RETURNING *;
+
+-- name: CountWorkspaceOwners :one
+SELECT COUNT(*)::int AS n
+  FROM workspace_member
+ WHERE workspace_id = $1
+   AND role = 'owner';
