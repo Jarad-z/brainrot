@@ -78,6 +78,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Post("/workspaces/{ws_id}/members", wh.AddMember)
 			r.Get("/workspaces/{ws_id}/members", (&handler.MemberHandler{Svc: d.Workspace}).List)
 			r.Patch("/workspaces/{ws_id}/members/{user_id}", (&handler.MemberHandler{Svc: d.Workspace}).UpdateRole)
+			r.Delete("/workspaces/{ws_id}/members/me", (&handler.MemberHandler{Svc: d.Workspace}).Leave)
 			r.Delete("/workspaces/{ws_id}/members/{user_id}", (&handler.MemberHandler{Svc: d.Workspace}).Remove)
 			r.Post("/workspaces/{ws_id}/invitations", (&handler.InvitationHandler{Svc: d.Workspace}).Invite)
 			r.Post("/workspaces/{ws_id}/install-tokens", wh.IssueInstallToken)
