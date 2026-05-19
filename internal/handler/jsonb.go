@@ -10,8 +10,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 	"github.com/zhangtema/brainrot/internal/wire"
+	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
 // AgentView mirrors dbgen.Agent but with the three jsonb columns decoded into
@@ -86,5 +86,5 @@ func toAgentViews(agents []dbgen.Agent) []AgentView {
 // service (WS) layers can produce identical wire shapes.
 type MessageView = wire.MessageView
 
-func toMessageView(m dbgen.Message) MessageView      { return wire.ToMessageView(m) }
+func toMessageView(m dbgen.Message) MessageView         { return wire.ToMessageView(m) }
 func toMessageViews(msgs []dbgen.Message) []MessageView { return wire.ToMessageViews(msgs) }
