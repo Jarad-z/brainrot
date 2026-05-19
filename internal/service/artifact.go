@@ -90,7 +90,10 @@ func (a *Artifact) Get(ctx context.Context, caller, artifactID uuid.UUID) (dbgen
 	if _, err := a.q.GetMemberRole(ctx, dbgen.GetMemberRoleParams{
 		WorkspaceID: proj.WorkspaceID, UserID: caller,
 	}); err != nil {
-		return dbgen.Artifact{}, ErrForbidden
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dbgen.Artifact{}, ErrForbidden
+		}
+		return dbgen.Artifact{}, err
 	}
 	return art, nil
 }
@@ -113,7 +116,10 @@ func (a *Artifact) SetExcluded(ctx context.Context, caller, artifactID uuid.UUID
 		WorkspaceID: proj.WorkspaceID, UserID: caller,
 	})
 	if err != nil {
-		return ErrForbidden
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrForbidden
+		}
+		return err
 	}
 	if role != RoleOwner && role != RoleEditor {
 		return ErrForbidden

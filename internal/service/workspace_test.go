@@ -215,3 +215,28 @@ func TestWorkspace_LeaveWorkspace_NonMemberForbidden(t *testing.T) {
 	err = ws.LeaveWorkspace(ctx, w.ID, outsider.ID)
 	require.ErrorIs(t, err, service.ErrForbidden)
 }
+
+func TestWorkspace_LeaveWorkspace_OwnerLeavesWhenOtherOwnerRemains(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	auth := service.NewAuth(pool, q)
+	ws := service.NewWorkspace(pool, q)
+	ctx := context.Background()
+
+	owner1, err := auth.Register(ctx, "leave-2o-a@x", "A", "pwpw1234")
+	require.NoError(t, err)
+	owner2, err := auth.Register(ctx, "leave-2o-b@x", "B", "pwpw1234")
+	require.NoError(t, err)
+	w, err := ws.Create(ctx, owner1.ID, "W", "leave-2-owners")
+	require.NoError(t, err)
+	require.NoError(t, ws.AddMember(ctx, w.ID, owner1.ID, owner2.ID, service.RoleOwner))
+
+	require.NoError(t, ws.LeaveWorkspace(ctx, w.ID, owner1.ID))
+
+	_, err = ws.RoleFor(ctx, w.ID, owner1.ID)
+	require.ErrorIs(t, err, service.ErrNotMember)
+
+	role, err := ws.RoleFor(ctx, w.ID, owner2.ID)
+	require.NoError(t, err)
+	require.Equal(t, service.RoleOwner, role)
+}

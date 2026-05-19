@@ -215,7 +215,10 @@ func (s *Workspace) Update(ctx context.Context, wsID, caller uuid.UUID, name, sl
 func (s *Workspace) LeaveWorkspace(ctx context.Context, wsID, caller uuid.UUID) error {
 	role, err := s.RoleFor(ctx, wsID, caller)
 	if err != nil {
-		return ErrForbidden
+		if errors.Is(err, ErrNotMember) {
+			return ErrForbidden
+		}
+		return err
 	}
 	if role == RoleOwner {
 		n, err := s.q.CountWorkspaceOwners(ctx, wsID)
