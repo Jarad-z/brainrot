@@ -20,3 +20,6 @@ server_out.txt
 server_err.txt
 screenshots/
 .gstack/
+
+# Claude Code agent workspace (per-tool worktrees, transient session state)
+.claude/
