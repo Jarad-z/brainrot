@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -203,7 +204,11 @@ func (s *Runtime) ClaimTasks(ctx context.Context, runtimeID uuid.UUID, max int32
 			_ = json.Unmarshal(m.Content, &c)
 			text, _ := c["text"].(string)
 			if r.TriggerMessageID != nil && m.ID == *r.TriggerMessageID {
-				triggerText = text
+				// Strip the leading "@<handle>" that the user typed to route this
+				// message — it's a Brainrot-layer dispatch token, not part of the
+				// prompt. Leaving it in confuses Claude (it interprets @name as a
+				// sub-agent invocation and tries to look it up).
+				triggerText = stripLeadingMention(text, snap.Handle)
 				continue
 			}
 			if len(recent) < 20 {
@@ -225,4 +230,33 @@ func (s *Runtime) ClaimTasks(ctx context.Context, runtimeID uuid.UUID, max int32
 		})
 	}
 	return out, nil
+}
+
+// stripLeadingMention removes a leading "@<handle>" token (plus its trailing
+// whitespace) from text. The mention is the Brainrot dispatch token; once the
+// run is routed to this agent it has no semantic value for the LLM, and the
+// Claude CLI would otherwise interpret @<handle> as a sub-agent invocation.
+// Matching is case-insensitive on the handle and only strips ONE leading token.
+func stripLeadingMention(text, handle string) string {
+	if handle == "" {
+		return text
+	}
+	t := strings.TrimLeft(text, " \t\r\n")
+	prefix := "@" + handle
+	if len(t) < len(prefix) {
+		return text
+	}
+	if !strings.EqualFold(t[:len(prefix)], prefix) {
+		return text
+	}
+	rest := t[len(prefix):]
+	if rest == "" {
+		return ""
+	}
+	// Only strip if the next character is whitespace (otherwise @writer123 isn't a mention of writer).
+	switch rest[0] {
+	case ' ', '\t', '\r', '\n':
+		return strings.TrimLeft(rest, " \t\r\n")
+	}
+	return text
 }
