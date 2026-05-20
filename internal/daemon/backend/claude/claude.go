@@ -44,6 +44,16 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 	if task.SessionID != "" {
 		args = append(args, "--resume", task.SessionID)
 	}
+	// Path A (see docs/approval-path-a-and-b.md): brainrot spawns claude with
+	// bypassPermissions by default so agents can actually write files. The
+	// per-tool approval protocol assumed by older code does not exist on the
+	// stream-json wire — without this flag, tool calls silently fail with a
+	// synthetic "you haven't granted it yet" error and the run still reports
+	// success. Deny-rules / --disallowedTools wiring is intentionally deferred
+	// (interface preserved via task.CustomArgs for now).
+	if !hasPermissionModeFlag(task.CustomArgs) {
+		args = append(args, "--permission-mode", "bypassPermissions")
+	}
 	args = append(args, task.CustomArgs...)
 
 	if mcpPath, err := WriteMCPConfig(workdir, task.MCPConfig); err == nil && mcpPath != "" {
@@ -128,6 +138,19 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 		return fmt.Errorf("claude exited: %w; stderr: %s", waitErr, c.stderrTail.Snapshot())
 	}
 	return nil
+}
+
+// hasPermissionModeFlag reports whether the operator already passed
+// --permission-mode (in either `--permission-mode X` or `--permission-mode=X`
+// form) via task.CustomArgs, so the default bypassPermissions is not applied
+// on top.
+func hasPermissionModeFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--permission-mode" || strings.HasPrefix(a, "--permission-mode=") {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Backend) WriteApproval(approvalID string, decision backend.ApprovalDecision) {
