@@ -3,9 +3,23 @@
 **状态：** 提案，待评审
 **日期：** 2026-05-18
 **关联文档：**
+- [`three-proposals-revision-spec.md`](./three-proposals-revision-spec.md) — 三份提案的修订建议（整体顺序）
 - [`daemon-dispatch-walkthrough.md`](./daemon-dispatch-walkthrough.md) — 现有架构总览
-- [`per-card-workdir-proposal.md`](./per-card-workdir-proposal.md) — workdir 隔离改造（独立的提案，本文不依赖）
+- [`per-card-workdir-proposal.md`](./per-card-workdir-proposal.md) — workdir 隔离改造（方案 A 不依赖；方案 B 共享其 `seedIsolatedHome` 改动）
+- [`prompt-redundancy-tradeoffs.md`](./prompt-redundancy-tradeoffs.md) — prompt 重传优化讨论
 - Claude Code skills 文档：https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview
+
+---
+
+> **阅读顺序建议（三篇相关提案）**
+>
+> 1. 先读 [`three-proposals-revision-spec.md`](./three-proposals-revision-spec.md) 了解整体顺序
+> 2. 所有动作的前置条件：**Phase 0 验证假设**（一行日志，见 per-card-workdir 提案 §0）
+> 3. 三篇提案的依赖：
+>    - **本提案方案 A** (instructions as CLAUDE.md) ── 任意时间可做，零代码
+>    - per-card-workdir ── 依赖 Phase 0 结论
+>    - prompt-redundancy 路径 1/2 ── 依赖 per-card-workdir 落地
+>    - **本提案方案 B** (skills 字段) ── 共享 per-card-workdir 的 `seedIsolatedHome` 改动
 
 ---
 
@@ -164,12 +178,33 @@ brainrot 是一个 AI 工作区，agent 通过 daemon 在用户机器上跑 Clau
 
 ### 2.3 实施
 
-**零代码改动**。文档 / UI 提示语调整一下：
+**几乎零代码改动**。文档 / UI 提示语调整一下：
 
 - agent 编辑界面 `instructions` 字段的 placeholder 改成 "类似 CLAUDE.md
   的项目说明 / 代码规范 / agent 长期指令"
 - 增加一段帮助文档说明"这个字段会作为 agent 的 system prompt 一部分，
   每次它处理你的消息时都会读到"
+
+#### 2.3.1 加一项长度校验（推荐同步做）
+
+instructions 字段当 CLAUDE.md 用之后，长度会暴涨。owner 粘贴一大坨
+markdown 进去，每次 run 都会背着它发给 Claude。建议同步在后端入队时加：
+
+- **32 KB 硬上限**：超过 reject 入队，返回错误让 owner 精简
+- **8 KB 软警告**：UI 上显示黄色提示"内容较长，每次 run 都会消费 token"
+
+加在 `internal/service/agent.go` 的 `CreateAgent` / `UpdateAgent`，几行代码。
+
+```go
+const (
+    instructionsHardLimit = 32 * 1024
+    instructionsWarnLimit = 8 * 1024
+)
+
+if len(req.Instructions) > instructionsHardLimit {
+    return fmt.Errorf("instructions too long: %d bytes (max %d)", len(req.Instructions), instructionsHardLimit)
+}
+```
 
 ### 2.4 注意事项
 
@@ -290,17 +325,31 @@ func seedIsolatedHome(homeDir string, task backend.Task) error {
 }
 
 func writeAgentSkills(homeDir string, skills []SkillSpec) error {
+    skillsRoot := filepath.Join(homeDir, ".claude", "skills")
+    // 关键：先清空整个 skills 目录，避免跨 run 残留旧 skill。
+    //
+    // per-run workdir 时这步可省（HOME 本身就是新的），但 per-(card, agent)
+    // workdir 落地后 HOME 跨 run 持久，owner 删除一个 skill 后，磁盘上旧
+    // 文件还在 → Claude CLI 仍会加载它。每次 run 把 agent 配置当权威重建。
+    if err := os.RemoveAll(skillsRoot); err != nil {
+        return err
+    }
     if len(skills) == 0 {
         return nil
     }
-    skillsRoot := filepath.Join(homeDir, ".claude", "skills")
     if err := os.MkdirAll(skillsRoot, 0o755); err != nil {
         return err
     }
+    seen := make(map[string]bool) // 防大小写冲突（Windows/macOS）
     for _, s := range skills {
         if err := validateSkillName(s.Name); err != nil {
             return fmt.Errorf("skill %q: %w", s.Name, err)
         }
+        lc := strings.ToLower(s.Name)
+        if seen[lc] {
+            return fmt.Errorf("skill name conflict (case-insensitive): %q", s.Name)
+        }
+        seen[lc] = true
         // Claude Code 的 skill 目录结构是 ~/.claude/skills/<name>/SKILL.md
         skillDir := filepath.Join(skillsRoot, s.Name)
         if err := os.MkdirAll(skillDir, 0o755); err != nil {
@@ -314,16 +363,17 @@ func writeAgentSkills(homeDir string, skills []SkillSpec) error {
     return nil
 }
 
+// 严格白名单：小写字母数字 + 下划线 + 连字符，不能数字开头，长度 1-64。
+// 这跟 Claude Code 官方 skill name 约定一致，并避免：
+//   - 路径穿越 (/ \ . ..)
+//   - Windows 保留名（CON, PRN, AUX, NUL, COM1-9, LPT1-9）—— 白名单天然挡掉
+//   - 控制字符 / 空白字符
+//   - 大小写冲突（白名单只允许小写，所以不会有 Foo vs foo）
+var skillNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+
 func validateSkillName(name string) error {
-    if name == "" {
-        return errors.New("empty name")
-    }
-    // 防路径穿越
-    if strings.ContainsAny(name, `/\.`) {
-        return errors.New("must not contain / \\ .")
-    }
-    if len(name) > 64 {
-        return errors.New("too long")
+    if !skillNameRE.MatchString(name) {
+        return errors.New("invalid skill name: must match ^[a-z][a-z0-9_-]{0,63}$")
     }
     return nil
 }
@@ -350,7 +400,13 @@ if err := seedIsolatedHome(isolatedHome, task); err != nil {
 具体 SQL 改动：
 
 - `pkg/db/queries/agents.sql` 的 `CreateAgent` / `UpdateAgent` 加 `skills` 列
-- 重跑 sqlc 生成
+- 重跑 sqlc 生成：
+
+  ```bash
+  # 在仓库根目录
+  sqlc generate -f sqlc.yaml
+  # 生成产物：pkg/db/generated/agent.sql.go 等
+  ```
 
 ### 3.6 UI 改动
 
@@ -397,9 +453,20 @@ Claude Code 的 skill 实现，skills 里可能含可执行 hook），需要：
 
 ## 5. 跟 [`per-card-workdir-proposal.md`](./per-card-workdir-proposal.md) 的关系
 
-per-card-workdir 提案讨论了让 workdir 跨 run 持久。如果那个提案落地，会**额外**带来一个可能性：
+### 5.1 方案 B 共享 per-card-workdir 的 HOME 持久化语义
 
-**让 agent 自己在 workdir 里写 CLAUDE.md**
+per-card-workdir 落地后，`<workdir>/.claude_home` 跨 run 持久。这对方案 B 是**关键依赖**：
+
+- **正面**：skills 写一次就能跨 run 复用，省 IO
+- **负面（必须处理）**：owner 删除一个 skill 后，磁盘上旧文件还在 → Claude CLI 仍会加载它
+
+这就是 §3.4 的 `writeAgentSkills` 第一步要 `RemoveAll(skillsRoot)` 的根本原因 —— 每次 run 都把 agent snapshot 当权威重建 skills 目录。
+
+per-run workdir 时这步可省（HOME 本身就是新的），但仍然建议加上，防御性写法。
+
+### 5.2 顺带的可能性：让 agent 自己在 workdir 里写 CLAUDE.md
+
+per-card-workdir 落地后还**额外**带来：
 
 跨 run 持久的 workdir 让 CLAUDE.md 这种"文件级" memory 第一次成为可能：
 - 第一次 run：agent 可以自己把"我学到的东西"写到 workdir 根的 CLAUDE.md
@@ -409,7 +476,7 @@ per-card-workdir 提案讨论了让 workdir 跨 run 持久。如果那个提案�
 和 skills 都是 owner 配的、跨 run 冻结的；agent 自己写的 CLAUDE.md 是动态的、
 不可审计的。两者并存能形成"owner 设定基线 + agent 自己积累经验"的双层结构。
 
-但要等 per-card-workdir 落地才能做。本提案不依赖那个改动。
+但要等 per-card-workdir 落地才能做。本提案方案 A 不依赖那个改动，方案 B 共享其改动。
 
 ---
 
@@ -444,7 +511,10 @@ per-card-workdir 提案讨论了让 workdir 跨 run 持久。如果那个提案�
    - 切到 `--append-system-prompt` 后 Claude 会把它当真正的 system prompt
    - 收益：跟 Claude 默认 system prompt（含工具指引、安全规则）共存
    - 风险：未测过的路径，行为可能微妙变化
-   - **建议**：本提案先保持现状，作为独立优化点
+   - **跟 prompt-redundancy 提案的 P0 验证挂钩**：建议在那个 P0（一行日志）期间
+     顺便测一下 `--append-system-prompt` 在 `--resume` 模式下是否会保留 instructions。
+     如果保留 → 路径 A 落地后可能能省 instructions 重传；如果不保留 → 必须 stdin 拼接，跟现状一致。
+   - **建议**：本提案方案 A 先保持现状（stdin 拼接），等 P0 测完结果再决定切不切
 
 2. **方案 B 的 skills 是否要支持 frontmatter（用法说明、触发关键词等）？**
    - Claude Code 原生 skills 文档建议 frontmatter 写触发场景
