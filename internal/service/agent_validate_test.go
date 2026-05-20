@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -88,6 +89,38 @@ func TestValidateSkills_AcceptsValid(t *testing.T) {
 		{Name: "ship", Content: "# ship"},
 		{Name: "code-review_v2", Content: ""},
 	}))
+}
+
+// A3 — exact boundary precision for the three documented limits.
+// Existing overflow tests use comfortably-over values; these pin the
+// off-by-one behavior so a future refactor can't silently shift the cutoff.
+
+func TestValidateInstructions_BoundaryExact(t *testing.T) {
+	// 32 KB exactly = pass (limit is `> hardLimit`, not `>=`).
+	require.NoError(t, validateInstructions(strings.Repeat("x", 32*1024)))
+	// 32 KB + 1 = fail.
+	require.Error(t, validateInstructions(strings.Repeat("x", 32*1024+1)))
+}
+
+func TestValidateSkills_CountBoundaryExact(t *testing.T) {
+	mk := func(n int) []SkillInput {
+		out := make([]SkillInput, n)
+		for i := range out {
+			out[i] = SkillInput{Name: fmt.Sprintf("s%02d", i), Content: "x"}
+		}
+		return out
+	}
+	// 20 = pass, 21 = fail.
+	require.NoError(t, validateSkills(mk(20)))
+	require.Error(t, validateSkills(mk(21)))
+}
+
+func TestValidateSkills_ContentBoundaryExact(t *testing.T) {
+	// 64 KB exactly = pass, 64 KB + 1 = fail.
+	at := strings.Repeat("y", 64*1024)
+	over := strings.Repeat("y", 64*1024+1)
+	require.NoError(t, validateSkills([]SkillInput{{Name: "ok", Content: at}}))
+	require.Error(t, validateSkills([]SkillInput{{Name: "ok", Content: over}}))
 }
 
 func TestValidateHandle_Cases(t *testing.T) {
