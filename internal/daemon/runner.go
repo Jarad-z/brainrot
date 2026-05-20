@@ -52,6 +52,7 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 		CustomEnv:    t.AgentSnapshot.CustomEnv,
 		CustomArgs:   t.AgentSnapshot.CustomArgs,
 		MCPConfig:    t.AgentSnapshot.MCPConfig,
+		Skills:       toBackendSkills(t.AgentSnapshot.Skills),
 		SessionID:    t.SessionID,
 		TriggerText:  t.TriggerText,
 		History:      toBackendHistory(t.History),
@@ -152,6 +153,17 @@ func (d *Daemon) handlePermissionRequest(ctx context.Context, runID uuid.UUID, e
 	case decision := <-ch:
 		b.WriteApproval(p.ToolUseID, decision)
 	}
+}
+
+func toBackendSkills(in []protocol.SkillSpec) []backend.SkillSpec {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]backend.SkillSpec, len(in))
+	for i, s := range in {
+		out[i] = backend.SkillSpec{Name: s.Name, Description: s.Description, Content: s.Content}
+	}
+	return out
 }
 
 // toBackendHistory maps wire-format history messages to the backend's

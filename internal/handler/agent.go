@@ -24,6 +24,24 @@ type createAgentReq struct {
 	CustomEnv    map[string]string `json:"custom_env"`
 	CustomArgs   []string          `json:"custom_args"`
 	MCPConfig    map[string]any    `json:"mcp_config"`
+	Skills       []skillReq        `json:"skills"`
+}
+
+type skillReq struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Content     string `json:"content"`
+}
+
+func toServiceSkills(in []skillReq) []service.SkillInput {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]service.SkillInput, len(in))
+	for i, s := range in {
+		out[i] = service.SkillInput{Name: s.Name, Description: s.Description, Content: s.Content}
+	}
+	return out
 }
 
 func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +110,7 @@ func (h *AgentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		CustomEnv:    req.CustomEnv,
 		CustomArgs:   req.CustomArgs,
 		MCPConfig:    req.MCPConfig,
+		Skills:       toServiceSkills(req.Skills),
 	})
 	if err != nil {
 		code := http.StatusBadRequest
@@ -113,6 +132,7 @@ type patchAgentReq struct {
 	CustomEnv    *map[string]string `json:"custom_env"`
 	CustomArgs   *[]string          `json:"custom_args"`
 	MCPConfig    *map[string]any    `json:"mcp_config"`
+	Skills       *[]skillReq        `json:"skills"`
 }
 
 func (h *AgentHandler) Get(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +177,10 @@ func (h *AgentHandler) Patch(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(cur.CustomArgs, &curArgs)
 	var curMCP map[string]any
 	_ = json.Unmarshal(cur.McpConfig, &curMCP)
+	var curSkillsRaw []skillReq
+	if len(cur.Skills) > 0 {
+		_ = json.Unmarshal(cur.Skills, &curSkillsRaw)
+	}
 
 	in := service.AgentInput{
 		Name:         derefOr(req.Name, cur.Name),
@@ -167,6 +191,7 @@ func (h *AgentHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		CustomEnv:    curEnv,
 		CustomArgs:   curArgs,
 		MCPConfig:    curMCP,
+		Skills:       toServiceSkills(curSkillsRaw),
 	}
 	if req.CustomEnv != nil {
 		in.CustomEnv = *req.CustomEnv
@@ -176,6 +201,9 @@ func (h *AgentHandler) Patch(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.MCPConfig != nil {
 		in.MCPConfig = *req.MCPConfig
+	}
+	if req.Skills != nil {
+		in.Skills = toServiceSkills(*req.Skills)
 	}
 
 	updated, err := h.Svc.Update(r.Context(), caller, id, in)

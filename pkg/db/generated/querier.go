@@ -80,9 +80,19 @@ type Querier interface {
 	ListWorkspacesForUser(ctx context.Context, userID uuid.UUID) ([]Workspace, error)
 	MarkMessageQueued(ctx context.Context, id uuid.UUID) error
 	// Flips online=false on runtimes whose last heartbeat is older than 60s.
-	// last_heartbeat IS NULL means the daemon has never sent a heartbeat — it's
-	// fresh, not stale, so we leave it alone (online may have been flipped true
-	// by the WS-connect handler; let heartbeat catch up).
+	//
+	// The IS NOT NULL guard exists because the WS-connect handler (SetRuntimeOnline)
+	// can flip online=true before the daemon's first heartbeat lands. Without the
+	// guard, the next sweeper tick (every 100ms in tests, 1s in prod) would see
+	// online=true + last_heartbeat=NULL and immediately mark the runtime offline,
+	// which then causes SweepStaleRuns to fail any in-flight run as
+	// "runtime_offline" — exactly the symptom that broke TestE2E_RunFailure.
+	//
+	// INVARIANT: agent_runtime.last_heartbeat is never reset to NULL after the
+	// runtime's first heartbeat. The column starts NULL on CreateRuntime and is
+	// only ever set forward by UpdateRuntimeHeartbeat. If a future migration
+	// breaks this invariant, this sweeper will silently leave the affected
+	// runtimes stuck online=true.
 	MarkRuntimesStale(ctx context.Context) ([]MarkRuntimesStaleRow, error)
 	NextQueuedMessage(ctx context.Context, taskCardID uuid.UUID) (Message, error)
 	NextSeqForRun(ctx context.Context, taskRunID *uuid.UUID) (int32, error)

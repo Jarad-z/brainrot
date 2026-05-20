@@ -122,7 +122,7 @@ func (s *Message) AppendUser(ctx context.Context, caller, cardID uuid.UUID, text
 	queuedBehindActive := false
 	msgIDCopy := msg.ID
 	for _, v := range vlist {
-		snap, _ := json.Marshal(v.agent)
+		snap, _ := marshalAgentSnapshot(v.agent)
 		row, err := qtx.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
 			WorkspaceID:      proj.WorkspaceID,
 			TaskCardID:       cardID,

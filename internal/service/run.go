@@ -162,7 +162,7 @@ func (s *Run) promoteQueued(ctx context.Context, run dbgen.AgentTaskQueue) {
 		return
 	}
 
-	snap, _ := json.Marshal(pickedAgent)
+	snap, _ := marshalAgentSnapshot(pickedAgent)
 	triggerID := msg.ID
 	_, err = s.q.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
 		WorkspaceID:      run.WorkspaceID,

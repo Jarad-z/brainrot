@@ -28,6 +28,7 @@ type Agent struct {
 	Archived     bool        `json:"archived"`
 	CreatedAt    time.Time   `json:"created_at"`
 	UpdatedAt    time.Time   `json:"updated_at"`
+	Skills       []byte      `json:"skills"`
 }
 
 type AgentRuntime struct {

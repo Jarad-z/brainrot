@@ -17,9 +17,19 @@ type Task struct {
 	CustomEnv    map[string]string
 	CustomArgs   []string
 	MCPConfig    map[string]any
+	Skills       []SkillSpec
 	SessionID    string
 	TriggerText  string
 	History      []HistoryMessage
+}
+
+// SkillSpec mirrors protocol.SkillSpec on the daemon side so backend
+// implementations don't import the protocol package directly. Kept in sync
+// by hand — the field set is small and rarely changes.
+type SkillSpec struct {
+	Name        string
+	Description string
+	Content     string
 }
 
 type HistoryMessage struct {

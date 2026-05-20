@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
+	"github.com/zhangtema/brainrot/pkg/protocol"
 )
 
 // Instructions is the agent-scoped equivalent of Claude Code's CLAUDE.md:
@@ -30,6 +32,88 @@ func validateInstructions(s string) error {
 	return nil
 }
 
+// Skills constants and helpers. Each skill is materialized by the daemon
+// under ~/.claude/skills/<name>/SKILL.md inside the per-(card,agent) isolated
+// HOME. Defense in depth: this regex is mirrored in
+// internal/daemon/backend/claude as well, because the daemon must not trust
+// snapshot contents blindly (path-traversal protection).
+const (
+	skillsMaxCount       = 20
+	skillContentMaxBytes = 64 * 1024 // 64 KB
+)
+
+var skillNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+
+// SkillInput is the service-layer view of a single skill. Mirrors
+// protocol.SkillSpec so handler code can pass through transparently.
+type SkillInput struct {
+	Name        string
+	Description string
+	Content     string
+}
+
+func validateSkills(skills []SkillInput) error {
+	if len(skills) > skillsMaxCount {
+		return fmt.Errorf("skills: 数量 %d 超过上限 %d", len(skills), skillsMaxCount)
+	}
+	seen := make(map[string]bool, len(skills))
+	for i, s := range skills {
+		if !skillNameRE.MatchString(s.Name) {
+			return fmt.Errorf("skills[%d].name=%q 非法（必须匹配 ^[a-z][a-z0-9_-]{0,63}$）", i, s.Name)
+		}
+		if seen[s.Name] {
+			return fmt.Errorf("skills[%d].name=%q 与前一个 skill 重名", i, s.Name)
+		}
+		seen[s.Name] = true
+		if len(s.Content) > skillContentMaxBytes {
+			return fmt.Errorf("skills[%d]=%q content 体积 %d 字节超过单 skill 上限 %d", i, s.Name, len(s.Content), skillContentMaxBytes)
+		}
+	}
+	return nil
+}
+
+// marshalAgentSnapshot builds the wire-format agent_snapshot blob from a DB
+// row. The DB row carries JSONB fields as raw []byte, which json.Marshal
+// would otherwise encode as base64 strings (silently breaking roundtrip
+// into protocol.AgentSnapshot). This helper decodes those columns into
+// their typed shapes first, so downstream daemon code sees real maps/slices.
+func marshalAgentSnapshot(a dbgen.Agent) ([]byte, error) {
+	snap := protocol.AgentSnapshot{
+		ID:           a.ID,
+		Handle:       a.Handle,
+		Name:         a.Name,
+		Model:        a.Model.String,
+		Instructions: a.Instructions,
+	}
+	if len(a.CustomEnv) > 0 {
+		_ = json.Unmarshal(a.CustomEnv, &snap.CustomEnv)
+	}
+	if len(a.CustomArgs) > 0 {
+		_ = json.Unmarshal(a.CustomArgs, &snap.CustomArgs)
+	}
+	if len(a.McpConfig) > 0 {
+		_ = json.Unmarshal(a.McpConfig, &snap.MCPConfig)
+	}
+	if len(a.Skills) > 0 {
+		_ = json.Unmarshal(a.Skills, &snap.Skills)
+	}
+	return json.Marshal(snap)
+}
+
+// marshalSkillsJSON encodes the skill list for the agent.skills JSONB column.
+// nil/empty inputs become "[]" so the NOT NULL default is satisfied without
+// special-casing on the caller side.
+func marshalSkillsJSON(skills []SkillInput) ([]byte, error) {
+	if len(skills) == 0 {
+		return []byte("[]"), nil
+	}
+	out := make([]protocol.SkillSpec, len(skills))
+	for i, s := range skills {
+		out[i] = protocol.SkillSpec{Name: s.Name, Description: s.Description, Content: s.Content}
+	}
+	return json.Marshal(out)
+}
+
 type AgentInput struct {
 	WorkspaceID  uuid.UUID
 	RuntimeID    uuid.UUID
@@ -42,6 +126,7 @@ type AgentInput struct {
 	CustomEnv    map[string]string
 	CustomArgs   []string
 	MCPConfig    map[string]any
+	Skills       []SkillInput
 }
 
 type Agent struct {
@@ -70,6 +155,9 @@ func (a *Agent) Create(ctx context.Context, caller uuid.UUID, in AgentInput) (db
 	if err := validateAgentEnv(in.CustomEnv); err != nil {
 		return dbgen.Agent{}, err
 	}
+	if err := validateSkills(in.Skills); err != nil {
+		return dbgen.Agent{}, err
+	}
 	if in.CustomEnv == nil {
 		in.CustomEnv = map[string]string{}
 	}
@@ -91,6 +179,10 @@ func (a *Agent) Create(ctx context.Context, caller uuid.UUID, in AgentInput) (db
 	if err != nil {
 		return dbgen.Agent{}, err
 	}
+	skillsJSON, err := marshalSkillsJSON(in.Skills)
+	if err != nil {
+		return dbgen.Agent{}, err
+	}
 
 	row, err := a.q.CreateAgent(ctx, dbgen.CreateAgentParams{
 		WorkspaceID:  in.WorkspaceID,
@@ -104,6 +196,7 @@ func (a *Agent) Create(ctx context.Context, caller uuid.UUID, in AgentInput) (db
 		CustomEnv:    envJSON,
 		CustomArgs:   argsJSON,
 		McpConfig:    mcpJSON,
+		Skills:       skillsJSON,
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -149,6 +242,9 @@ func (a *Agent) Update(ctx context.Context, caller, agentID uuid.UUID, in AgentI
 	if err := validateAgentEnv(in.CustomEnv); err != nil {
 		return dbgen.Agent{}, err
 	}
+	if err := validateSkills(in.Skills); err != nil {
+		return dbgen.Agent{}, err
+	}
 	if in.CustomEnv == nil {
 		in.CustomEnv = map[string]string{}
 	}
@@ -170,6 +266,10 @@ func (a *Agent) Update(ctx context.Context, caller, agentID uuid.UUID, in AgentI
 	if err != nil {
 		return dbgen.Agent{}, err
 	}
+	skillsJSON, err := marshalSkillsJSON(in.Skills)
+	if err != nil {
+		return dbgen.Agent{}, err
+	}
 	return a.q.UpdateAgent(ctx, dbgen.UpdateAgentParams{
 		ID:           agentID,
 		Name:         in.Name,
@@ -180,6 +280,7 @@ func (a *Agent) Update(ctx context.Context, caller, agentID uuid.UUID, in AgentI
 		CustomEnv:    envJSON,
 		CustomArgs:   argsJSON,
 		McpConfig:    mcpJSON,
+		Skills:       skillsJSON,
 	})
 }
 

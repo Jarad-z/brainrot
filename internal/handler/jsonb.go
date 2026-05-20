@@ -36,9 +36,16 @@ type AgentView struct {
 	CustomEnv         map[string]string `json:"custom_env"`
 	CustomArgs        []string          `json:"custom_args"`
 	McpConfig         map[string]any    `json:"mcp_config"`
+	Skills            []skillView       `json:"skills"`
 	Archived          bool              `json:"archived"`
 	CreatedAt         time.Time         `json:"created_at"`
 	UpdatedAt         time.Time         `json:"updated_at"`
+}
+
+type skillView struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Content     string `json:"content"`
 }
 
 func toAgentView(a dbgen.Agent) AgentView {
@@ -75,6 +82,12 @@ func toAgentView(a dbgen.Agent) AgentView {
 	}
 	if v.McpConfig == nil {
 		v.McpConfig = map[string]any{}
+	}
+	if len(a.Skills) > 0 {
+		_ = json.Unmarshal(a.Skills, &v.Skills)
+	}
+	if v.Skills == nil {
+		v.Skills = []skillView{}
 	}
 	return v
 }

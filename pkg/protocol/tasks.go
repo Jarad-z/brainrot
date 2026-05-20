@@ -23,6 +23,16 @@ type AgentSnapshot struct {
 	CustomEnv    map[string]string `json:"custom_env"`
 	CustomArgs   []string          `json:"custom_args"`
 	MCPConfig    map[string]any    `json:"mcp_config"`
+	Skills       []SkillSpec       `json:"skills,omitempty"`
+}
+
+// SkillSpec is a single agent-scoped skill bundle. The daemon materializes
+// each one as ~/.claude/skills/<name>/SKILL.md inside the isolated HOME so
+// the Claude CLI picks it up like a user-installed skill.
+type SkillSpec struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Content     string `json:"content"`
 }
 
 type HistoryMessage struct {

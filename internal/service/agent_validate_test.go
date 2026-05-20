@@ -46,6 +46,50 @@ func TestValidateInstructions_AllowsEmpty(t *testing.T) {
 	require.NoError(t, validateInstructions(""))
 }
 
+func TestValidateSkills_RejectsTooMany(t *testing.T) {
+	skills := make([]SkillInput, 21)
+	for i := range skills {
+		skills[i] = SkillInput{Name: "s" + string(rune('a'+i%26)) + string(rune('a'+i/26)), Content: "x"}
+	}
+	// names overlap by construction → fix to unique ones
+	for i := range skills {
+		skills[i].Name = "skill" + string(rune('a'+i%26)) + string(rune('a'+i/26))
+	}
+	require.Error(t, validateSkills(skills))
+}
+
+func TestValidateSkills_RejectsHugeContent(t *testing.T) {
+	huge := strings.Repeat("y", 64*1024+1)
+	err := validateSkills([]SkillInput{{Name: "big", Content: huge}})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "65536")
+}
+
+func TestValidateSkills_RejectsBadName(t *testing.T) {
+	cases := []string{"", "Foo", "1bad", "../etc", "with space", "Über"}
+	for _, n := range cases {
+		err := validateSkills([]SkillInput{{Name: n, Content: "x"}})
+		require.Error(t, err, "name=%q should be rejected", n)
+	}
+}
+
+func TestValidateSkills_RejectsDuplicate(t *testing.T) {
+	err := validateSkills([]SkillInput{
+		{Name: "ship", Content: "a"},
+		{Name: "ship", Content: "b"},
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "重名")
+}
+
+func TestValidateSkills_AcceptsValid(t *testing.T) {
+	require.NoError(t, validateSkills(nil))
+	require.NoError(t, validateSkills([]SkillInput{
+		{Name: "ship", Content: "# ship"},
+		{Name: "code-review_v2", Content: ""},
+	}))
+}
+
 func TestValidateHandle_Cases(t *testing.T) {
 	require.NoError(t, validateHandle("script_v1"))
 	require.NoError(t, validateHandle("脚本"))

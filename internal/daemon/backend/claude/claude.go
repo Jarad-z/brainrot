@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -57,7 +58,7 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 	// carries the CLI's auth credentials) so the subprocess can still talk to
 	// the Anthropic API.
 	isolatedHome := filepath.Join(workdir, ".claude_home")
-	if err := seedIsolatedHome(isolatedHome); err != nil {
+	if err := seedIsolatedHome(isolatedHome, task); err != nil {
 		return err
 	}
 	cmd.Env = mergeEnv(isolateClaudeEnv(os.Environ(), isolatedHome), task.CustomEnv)
@@ -221,16 +222,60 @@ func mergeEnv(base []string, custom map[string]string) []string {
 // .claude.json and .credentials.json from a previous run is safe — they get
 // overwritten with the operator's current versions, so credential refreshes
 // propagate on the next run.
-func seedIsolatedHome(homeDir string) error {
+func seedIsolatedHome(homeDir string, task backend.Task) error {
 	if err := os.MkdirAll(filepath.Join(homeDir, ".claude"), 0o755); err != nil {
 		return err
 	}
 	srcHome, err := os.UserHomeDir()
-	if err != nil || srcHome == "" {
+	if err == nil && srcHome != "" {
+		copyIfExists(filepath.Join(srcHome, ".claude.json"), filepath.Join(homeDir, ".claude.json"))
+		copyIfExists(filepath.Join(srcHome, ".claude", ".credentials.json"), filepath.Join(homeDir, ".claude", ".credentials.json"))
+	}
+	return writeAgentSkills(homeDir, task.Skills)
+}
+
+// skillNameRE is duplicated from internal/service/agent.go as defense in
+// depth: the service is the authoritative validator, but the daemon must
+// never trust a snapshot's contents — a malformed or malicious name like
+// "../etc" could otherwise escape skillsRoot via filepath.Join.
+var skillNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+
+// writeAgentSkills materializes the agent's skill bundles under
+// <homeDir>/.claude/skills/<name>/SKILL.md so the isolated Claude CLI picks
+// them up the same way it would picks up user-installed skills.
+//
+// Because per-card-workdir reuses the same isolated HOME across runs for
+// the same (card, agent), we RemoveAll the skills root first — otherwise
+// stale skills from a prior config would linger after a delete.
+func writeAgentSkills(homeDir string, skills []backend.SkillSpec) error {
+	skillsRoot := filepath.Join(homeDir, ".claude", "skills")
+	if err := os.RemoveAll(skillsRoot); err != nil {
+		return err
+	}
+	if len(skills) == 0 {
 		return nil
 	}
-	copyIfExists(filepath.Join(srcHome, ".claude.json"), filepath.Join(homeDir, ".claude.json"))
-	copyIfExists(filepath.Join(srcHome, ".claude", ".credentials.json"), filepath.Join(homeDir, ".claude", ".credentials.json"))
+	if err := os.MkdirAll(skillsRoot, 0o755); err != nil {
+		return err
+	}
+	seen := make(map[string]bool, len(skills))
+	for _, s := range skills {
+		if !skillNameRE.MatchString(s.Name) {
+			return fmt.Errorf("skill %q: invalid name", s.Name)
+		}
+		lc := strings.ToLower(s.Name)
+		if seen[lc] {
+			return fmt.Errorf("skill name conflict (case-insensitive): %q", s.Name)
+		}
+		seen[lc] = true
+		dir := filepath.Join(skillsRoot, s.Name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(s.Content), 0o644); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
