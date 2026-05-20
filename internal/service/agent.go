@@ -4,12 +4,31 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
+
+// Instructions is the agent-scoped equivalent of Claude Code's CLAUDE.md:
+// long-lived project/persona guidance injected as part of the system prompt
+// on every run. The hard limit rejects pastes that would silently bloat
+// every run's token cost; the warn limit is exposed to clients (via
+// AgentView.InstructionsBytes) so they can render a soft warning without
+// blocking the save.
+const (
+	instructionsHardLimit = 32 * 1024 // 32 KB — reject
+	instructionsWarnLimit = 8 * 1024  //  8 KB — soft warn (exposed via response)
+)
+
+func validateInstructions(s string) error {
+	if n := len(s); n > instructionsHardLimit {
+		return fmt.Errorf("instructions: 内容过长 %d 字节，上限 %d 字节，请精简后保存", n, instructionsHardLimit)
+	}
+	return nil
+}
 
 type AgentInput struct {
 	WorkspaceID  uuid.UUID
@@ -40,6 +59,9 @@ func (a *Agent) Create(ctx context.Context, caller uuid.UUID, in AgentInput) (db
 		return dbgen.Agent{}, err
 	}
 	if err := validateHandle(in.Handle); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := validateInstructions(in.Instructions); err != nil {
 		return dbgen.Agent{}, err
 	}
 	if err := validateAgentArgs(in.CustomArgs); err != nil {
@@ -116,6 +138,9 @@ func (a *Agent) Update(ctx context.Context, caller, agentID uuid.UUID, in AgentI
 		return dbgen.Agent{}, err
 	}
 	if err := a.ws.requireRole(ctx, cur.WorkspaceID, caller, RoleOwner, RoleEditor); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := validateInstructions(in.Instructions); err != nil {
 		return dbgen.Agent{}, err
 	}
 	if err := validateAgentArgs(in.CustomArgs); err != nil {

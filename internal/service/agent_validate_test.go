@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -23,6 +24,26 @@ func TestValidateAgentEnv_BlocksPath(t *testing.T) {
 
 func TestValidateAgentEnv_RejectsUnprefixedKey(t *testing.T) {
 	require.Error(t, validateAgentEnv(map[string]string{"FOO": "bar"}))
+}
+
+func TestValidateInstructions_RejectsAboveHardLimit(t *testing.T) {
+	// 33 KB — one byte over the 32 KB hard limit.
+	huge := strings.Repeat("x", 33*1024)
+	err := validateInstructions(huge)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "32")
+}
+
+func TestValidateInstructions_AllowsSoftWarnSize(t *testing.T) {
+	// 10 KB — above the 8 KB soft warn but well under the hard limit;
+	// must pass without error (soft warn is surfaced via the response
+	// field instructions_bytes, never blocks the save).
+	mid := strings.Repeat("x", 10*1024)
+	require.NoError(t, validateInstructions(mid))
+}
+
+func TestValidateInstructions_AllowsEmpty(t *testing.T) {
+	require.NoError(t, validateInstructions(""))
 }
 
 func TestValidateHandle_Cases(t *testing.T) {

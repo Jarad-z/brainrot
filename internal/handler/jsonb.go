@@ -19,39 +19,44 @@ import (
 // duplicate-tag collisions between the embedded []byte fields and the decoded
 // values.
 type AgentView struct {
-	ID           uuid.UUID         `json:"id"`
-	WorkspaceID  uuid.UUID         `json:"workspace_id"`
-	RuntimeID    uuid.UUID         `json:"runtime_id"`
-	Handle       string            `json:"handle"`
-	Name         string            `json:"name"`
-	AvatarURL    pgtype.Text       `json:"avatar_url"`
-	Description  string            `json:"description"`
-	Instructions string            `json:"instructions"`
-	BackendType  string            `json:"backend_type"`
-	Model        pgtype.Text       `json:"model"`
-	CustomEnv    map[string]string `json:"custom_env"`
-	CustomArgs   []string          `json:"custom_args"`
-	McpConfig    map[string]any    `json:"mcp_config"`
-	Archived     bool              `json:"archived"`
-	CreatedAt    time.Time         `json:"created_at"`
-	UpdatedAt    time.Time         `json:"updated_at"`
+	ID           uuid.UUID   `json:"id"`
+	WorkspaceID  uuid.UUID   `json:"workspace_id"`
+	RuntimeID    uuid.UUID   `json:"runtime_id"`
+	Handle       string      `json:"handle"`
+	Name         string      `json:"name"`
+	AvatarURL    pgtype.Text `json:"avatar_url"`
+	Description  string      `json:"description"`
+	Instructions string      `json:"instructions"`
+	// InstructionsBytes is len(Instructions), exposed so clients can render a
+	// soft warning banner when the value approaches the hard limit without
+	// having to compute the byte length themselves.
+	InstructionsBytes int               `json:"instructions_bytes"`
+	BackendType       string            `json:"backend_type"`
+	Model             pgtype.Text       `json:"model"`
+	CustomEnv         map[string]string `json:"custom_env"`
+	CustomArgs        []string          `json:"custom_args"`
+	McpConfig         map[string]any    `json:"mcp_config"`
+	Archived          bool              `json:"archived"`
+	CreatedAt         time.Time         `json:"created_at"`
+	UpdatedAt         time.Time         `json:"updated_at"`
 }
 
 func toAgentView(a dbgen.Agent) AgentView {
 	v := AgentView{
-		ID:           a.ID,
-		WorkspaceID:  a.WorkspaceID,
-		RuntimeID:    a.RuntimeID,
-		Handle:       a.Handle,
-		Name:         a.Name,
-		AvatarURL:    a.AvatarUrl,
-		Description:  a.Description,
-		Instructions: a.Instructions,
-		BackendType:  a.BackendType,
-		Model:        a.Model,
-		Archived:     a.Archived,
-		CreatedAt:    a.CreatedAt,
-		UpdatedAt:    a.UpdatedAt,
+		ID:                a.ID,
+		WorkspaceID:       a.WorkspaceID,
+		RuntimeID:         a.RuntimeID,
+		Handle:            a.Handle,
+		Name:              a.Name,
+		AvatarURL:         a.AvatarUrl,
+		Description:       a.Description,
+		Instructions:      a.Instructions,
+		InstructionsBytes: len(a.Instructions),
+		BackendType:       a.BackendType,
+		Model:             a.Model,
+		Archived:          a.Archived,
+		CreatedAt:         a.CreatedAt,
+		UpdatedAt:         a.UpdatedAt,
 	}
 	if len(a.CustomEnv) > 0 {
 		_ = json.Unmarshal(a.CustomEnv, &v.CustomEnv)
