@@ -17,10 +17,11 @@ import (
 
 func main() {
 	var (
-		cfgPath      = flag.String("config", defaultCfgPath(), "config path")
-		registerTok  = flag.String("register", "", "register with install token")
-		registerURL  = flag.String("server", "", "server URL (for register only)")
-		registerName = flag.String("name", "default", "runtime name (for register only)")
+		cfgPath         = flag.String("config", defaultCfgPath(), "config path")
+		registerTok     = flag.String("register", "", "register with install token")
+		registerURL     = flag.String("server", "", "server URL (for register only)")
+		registerName    = flag.String("name", "default", "runtime name (for register only)")
+		registerWorkdir = flag.String("workdir-root", "", "workdir root override (for register only; defaults to ~/.brainrot/workspaces)")
 	)
 	flag.Parse()
 
@@ -31,7 +32,7 @@ func main() {
 		if *registerURL == "" {
 			log.Fatal("--server required with --register")
 		}
-		if err := daemon.Register(ctx, *cfgPath, *registerURL, *registerTok, *registerName); err != nil {
+		if err := daemon.Register(ctx, *cfgPath, *registerURL, *registerTok, *registerName, *registerWorkdir); err != nil {
 			log.Fatalf("register: %v", err)
 		}
 		log.Printf("registered; wrote %s", *cfgPath)

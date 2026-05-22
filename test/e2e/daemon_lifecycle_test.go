@@ -41,7 +41,7 @@ func TestE2E_DaemonRegistration(t *testing.T) {
 
 	// Reusing the same install token must fail: it was consumed on first Register.
 	cfgPath := t.TempDir() + "/d2.yaml"
-	err = daemon.Register(ctx, cfgPath, h.Server.URL, tok, "d2")
+	err = daemon.Register(ctx, cfgPath, h.Server.URL, tok, "d2", "")
 	require.Error(t, err, "second Register with same install token must fail")
 
 	// Stop the daemon. Its heartbeats cease; after the 60 s SQL staleness

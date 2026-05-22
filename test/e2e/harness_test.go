@@ -185,7 +185,7 @@ func (h *Harness) StartDaemon(ctx context.Context, name string, script []backend
 // Execute to drive run.failed).
 func (h *Harness) StartDaemonWithFactory(ctx context.Context, name string, factory func(backend.Task) backend.Backend, registerToken string) *daemonHandle {
 	cfgPath := h.t.TempDir() + "/daemon.yaml"
-	require.NoError(h.t, daemon.Register(ctx, cfgPath, h.Server.URL, registerToken, name))
+	require.NoError(h.t, daemon.Register(ctx, cfgPath, h.Server.URL, registerToken, name, ""))
 	cfg, err := daemon.LoadConfig(cfgPath)
 	require.NoError(h.t, err)
 	cfg.PollInterval = 200 * time.Millisecond

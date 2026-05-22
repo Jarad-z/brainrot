@@ -184,6 +184,7 @@ POST /api/v1/workspaces/{ws_id}/install-tokens
 
 - `201` → `{ "token": "bri_xxx...", "expires_at": "RFC3339" }`
 - token 是单次使用的明文，**只在本响应里出现一次**，把它给 daemon 跑 `--register` 用。
+- 任意 workspace 成员（owner / editor / viewer）都可以为自己签发——daemon 是 per-(user, workspace) 的本机资源，不是工作区共享资源，每个成员都在自己机器上跑自己的 daemon。`403` 仅当调用者**不在**这个工作区里。
 
 ### 列出工作区内 agent
 
@@ -683,7 +684,7 @@ Cookie: brainrot_session=...
 | `GET /workspaces/{id}/members` | 任意成员 | `403` | |
 | `PATCH /workspaces/{id}/members/{user_id}` | `owner` | `403` | 改 role |
 | `DELETE /workspaces/{id}/members/{user_id}` | `owner` | `403` | |
-| `POST /workspaces/{id}/install-tokens` | `owner` | `403` | |
+| `POST /workspaces/{id}/install-tokens` | 任意成员（owner/editor/viewer） | `403` | daemon 是 per-(user, workspace) 本机资源 |
 | `GET /workspaces/{id}/runtimes` | 任意成员（owner/editor/viewer） | `403` | |
 | `GET /workspaces/{id}/agents` | 任意成员 | `403` | |
 | `POST /workspaces/{id}/agents` | `owner` / `editor` | `403` | |

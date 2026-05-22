@@ -83,9 +83,11 @@ func TestE2E_RBACMatrix(t *testing.T) {
 		map[string]string{"user_id": uuid.New().String(), "role": "viewer"})
 	require.Equalf(t, 403, st, "editor add member body=%s", string(body))
 
+	// Editor — can issue install-tokens for themselves (their own machine).
+	// The zero-touch daemon model treats runtimes as per-(user, workspace),
+	// not a workspace-shared resource, so any member can enroll their own.
 	st, body = editor.Post("/api/v1/workspaces/"+wsID.String()+"/install-tokens", map[string]any{})
-	require.Equalf(t, 400, st, "editor install-token body=%s", string(body))
-	require.Contains(t, strings.ToLower(string(body)), "forbidden")
+	require.Equalf(t, 201, st, "editor install-token body=%s", string(body))
 }
 
 // whoami calls GET /api/v1/me with the given client and returns the user's UUID.

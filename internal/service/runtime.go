@@ -39,12 +39,17 @@ func (s *Runtime) WithWorkspace(ws *Workspace) *Runtime { s.ws = ws; return s }
 // IssueInstallToken creates a single-use install token, returning the
 // plaintext token and its absolute expiry. The token must be transmitted
 // to the daemon out-of-band; only its hash is stored.
+//
+// Any workspace member (owner / editor / viewer) can issue a token for
+// themselves. The model is "each member gets their own daemon on their own
+// machine", not "owner authorizes which machines may join" — daemons are a
+// per-(user, workspace) resource, not a workspace-shared one.
 func (s *Runtime) IssueInstallToken(ctx context.Context, wsID, caller uuid.UUID, ttl time.Duration) (string, time.Time, error) {
 	if ttl <= 0 || ttl > 24*time.Hour {
 		return "", time.Time{}, ErrInvalidArg
 	}
 	if s.ws != nil {
-		if err := s.ws.requireRole(ctx, wsID, caller, RoleOwner); err != nil {
+		if err := s.ws.requireRole(ctx, wsID, caller, RoleOwner, RoleEditor, RoleViewer); err != nil {
 			return "", time.Time{}, err
 		}
 	}
