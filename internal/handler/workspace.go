@@ -55,6 +55,49 @@ func (h *WorkspaceHandler) Get(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ws)
 }
 
+// runtimeView is the public projection of agent_runtime: same fields as the
+// DB row minus secret_hash (which must never leave the server). We keep this
+// at the handler boundary rather than sanitizing in the service so secret
+// hashes can flow freely within service code (e.g. for VerifySecret).
+type runtimeView struct {
+	ID            uuid.UUID  `json:"id"`
+	WorkspaceID   uuid.UUID  `json:"workspace_id"`
+	UserID        uuid.UUID  `json:"user_id"`
+	Name          string     `json:"name"`
+	Host          *string    `json:"host"`
+	Os            *string    `json:"os"`
+	Arch          *string    `json:"arch"`
+	Capacity      int32      `json:"capacity"`
+	Revoked       bool       `json:"revoked"`
+	Online        bool       `json:"online"`
+	LastHeartbeat *time.Time `json:"last_heartbeat"`
+	CreatedAt     time.Time  `json:"created_at"`
+}
+
+func newRuntimeView(r dbgen.AgentRuntime) runtimeView {
+	v := runtimeView{
+		ID:            r.ID,
+		WorkspaceID:   r.WorkspaceID,
+		UserID:        r.UserID,
+		Name:          r.Name,
+		Capacity:      r.Capacity,
+		Revoked:       r.Revoked,
+		Online:        r.Online,
+		LastHeartbeat: r.LastHeartbeat,
+		CreatedAt:     r.CreatedAt,
+	}
+	if r.Host.Valid {
+		v.Host = &r.Host.String
+	}
+	if r.Os.Valid {
+		v.Os = &r.Os.String
+	}
+	if r.Arch.Valid {
+		v.Arch = &r.Arch.String
+	}
+	return v
+}
+
 func (h *WorkspaceHandler) ListRuntimes(w http.ResponseWriter, r *http.Request) {
 	wsID, err := uuid.Parse(chi.URLParam(r, "ws_id"))
 	if err != nil {
@@ -71,10 +114,11 @@ func (h *WorkspaceHandler) ListRuntimes(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), code)
 		return
 	}
-	if rows == nil {
-		rows = []dbgen.AgentRuntime{}
+	views := make([]runtimeView, 0, len(rows))
+	for _, row := range rows {
+		views = append(views, newRuntimeView(row))
 	}
-	writeJSON(w, http.StatusOK, rows)
+	writeJSON(w, http.StatusOK, views)
 }
 
 type patchWorkspaceReq struct {

@@ -654,7 +654,9 @@ Cookie: brainrot_session=...
 ### AgentRuntime（daemon 元数据，供前端展示）
 ```ts
 {
-  id: string, workspace_id: string, name: string,
+  id: string, workspace_id: string,
+  user_id: string,                 // 这个 runtime 跑在哪个 workspace 成员的机器上
+  name: string,
   host: string | null, os: string | null, arch: string | null,
   capacity: number,
   revoked: boolean,
@@ -663,6 +665,8 @@ Cookie: brainrot_session=...
   created_at: string
 }
 ```
+
+> `secret_hash` **不**在响应里，仅服务端用于鉴权 daemon 长连接。前端把 `user_id` 与 `GET /workspaces/{id}/members` 返回的列表 join，就能展示「这是谁的机器」。
 
 > 列出 runtime 的 REST 是 `GET /api/v1/workspaces/{ws_id}/runtimes`（见上文）。WS `runtime.online`/`runtime.offline` 事件用于维护增量。
 
