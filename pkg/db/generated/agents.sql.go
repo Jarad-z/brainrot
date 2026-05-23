@@ -30,7 +30,7 @@ INSERT INTO agent (
   workspace_id, runtime_id, handle, name, avatar_url,
   description, instructions, model, custom_env, custom_args, mcp_config, skills
 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-RETURNING id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills
+RETURNING id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills, plugin_name
 `
 
 type CreateAgentParams struct {
@@ -82,12 +82,13 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Skills,
+		&i.PluginName,
 	)
 	return i, err
 }
 
 const getAgent = `-- name: GetAgent :one
-SELECT id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills FROM agent WHERE id = $1 AND archived = false
+SELECT id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills, plugin_name FROM agent WHERE id = $1 AND archived = false
 `
 
 func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
@@ -111,12 +112,13 @@ func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Skills,
+		&i.PluginName,
 	)
 	return i, err
 }
 
 const getAgentByHandle = `-- name: GetAgentByHandle :one
-SELECT id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills FROM agent
+SELECT id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills, plugin_name FROM agent
 WHERE workspace_id = $1 AND lower(handle) = lower($2) AND archived = false
 `
 
@@ -146,12 +148,13 @@ func (q *Queries) GetAgentByHandle(ctx context.Context, arg GetAgentByHandlePara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Skills,
+		&i.PluginName,
 	)
 	return i, err
 }
 
 const listAgentsByWorkspace = `-- name: ListAgentsByWorkspace :many
-SELECT id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills FROM agent WHERE workspace_id = $1 AND archived = false ORDER BY handle
+SELECT id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills, plugin_name FROM agent WHERE workspace_id = $1 AND archived = false ORDER BY handle
 `
 
 func (q *Queries) ListAgentsByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]Agent, error) {
@@ -181,6 +184,7 @@ func (q *Queries) ListAgentsByWorkspace(ctx context.Context, workspaceID uuid.UU
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Skills,
+			&i.PluginName,
 		); err != nil {
 			return nil, err
 		}
@@ -199,7 +203,7 @@ UPDATE agent
        skills = $10,
        updated_at = now()
  WHERE id = $1
-RETURNING id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills
+RETURNING id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills, plugin_name
 `
 
 type UpdateAgentParams struct {
@@ -247,6 +251,7 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Skills,
+		&i.PluginName,
 	)
 	return i, err
 }
