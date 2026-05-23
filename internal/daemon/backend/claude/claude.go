@@ -37,7 +37,12 @@ func New() (*Backend, error) {
 }
 
 func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task, onEvent func(backend.Event)) error {
-	args := []string{"-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"}
+	// --bare disables auto-discovery of hooks, skills, plugins, MCP servers,
+	// CLAUDE.md, and auto memory. We re-inject only what the agent needs via
+	// --plugin-dir (skills) and --mcp-config (MCP). See docs/superpowers/specs/
+	// 2026-05-23-bare-plugin-dir-isolation-design.md and
+	// https://code.claude.com/docs/en/headless#start-faster-with-bare-mode
+	args := []string{"-p", "--bare", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"}
 	if task.Model != "" {
 		args = append(args, "--model", task.Model)
 	}
@@ -60,8 +65,6 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 		args = append(args, "--mcp-config", mcpPath)
 	}
 
-	cmd := exec.CommandContext(ctx, c.BinaryPath, args...)
-	cmd.Dir = workdir
 	// Isolate the claude subprocess from the daemon operator's ~/.claude so
 	// global plugins, SessionStart hooks, memory, and prior session history
 	// don't leak into agent runs. We copy over .claude/.claude.json (which
@@ -72,7 +75,12 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 	if err != nil {
 		return err
 	}
-	_ = pluginDir // TODO(task-5): append --plugin-dir <pluginDir> when non-empty
+	if pluginDir != "" {
+		args = append(args, "--plugin-dir", pluginDir)
+	}
+
+	cmd := exec.CommandContext(ctx, c.BinaryPath, args...)
+	cmd.Dir = workdir
 	cmd.Env = mergeEnv(isolateClaudeEnv(os.Environ(), isolatedHome), task.CustomEnv)
 
 	stdin, err := cmd.StdinPipe()
