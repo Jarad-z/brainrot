@@ -1516,8 +1516,8 @@ func (s *Conversation) ListConversations(ctx context.Context, userID uuid.UUID) 
 			ap = &v
 		}
 		var preview *string
-		if r.LastMessagePreview.Valid {
-			v := r.LastMessagePreview.String
+		if r.LastMessagePreview != "" {
+			v := r.LastMessagePreview
 			preview = &v
 		}
 		var lastAt *time.Time

@@ -54,8 +54,11 @@ type Querier interface {
 	GetApproval(ctx context.Context, id uuid.UUID) (ApprovalRequest, error)
 	GetArtifact(ctx context.Context, id uuid.UUID) (Artifact, error)
 	GetAsset(ctx context.Context, id uuid.UUID) (Asset, error)
+	GetConversation(ctx context.Context, id uuid.UUID) (Conversation, error)
 	GetMemberRole(ctx context.Context, arg GetMemberRoleParams) (string, error)
 	GetMessage(ctx context.Context, id uuid.UUID) (Message, error)
+	GetMessagesBefore(ctx context.Context, arg GetMessagesBeforeParams) ([]DirectMessage, error)
+	GetOrCreateConversation(ctx context.Context, arg GetOrCreateConversationParams) (Conversation, error)
 	GetProject(ctx context.Context, id uuid.UUID) (Project, error)
 	GetRelationship(ctx context.Context, arg GetRelationshipParams) (UserRelationship, error)
 	GetRun(ctx context.Context, id uuid.UUID) (AgentTaskQueue, error)
@@ -70,6 +73,7 @@ type Querier interface {
 	InsertAgentMessage(ctx context.Context, arg InsertAgentMessageParams) (Message, error)
 	InsertArtifact(ctx context.Context, arg InsertArtifactParams) (Artifact, error)
 	InsertAsset(ctx context.Context, arg InsertAssetParams) (Asset, error)
+	InsertDirectMessage(ctx context.Context, arg InsertDirectMessageParams) (DirectMessage, error)
 	InsertSystemMessage(ctx context.Context, arg InsertSystemMessageParams) (Message, error)
 	InsertUserMessage(ctx context.Context, arg InsertUserMessageParams) (Message, error)
 	ListAgentsByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]Agent, error)
@@ -79,6 +83,7 @@ type Querier interface {
 	ListArtifactsByProject(ctx context.Context, arg ListArtifactsByProjectParams) ([]Artifact, error)
 	ListAssetsByProject(ctx context.Context, projectID uuid.UUID) ([]Asset, error)
 	ListBlockedByMe(ctx context.Context, dollar_1 uuid.UUID) ([]ListBlockedByMeRow, error)
+	ListConversationsForUser(ctx context.Context, dollar_1 uuid.UUID) ([]ListConversationsForUserRow, error)
 	ListFriends(ctx context.Context, dollar_1 uuid.UUID) ([]ListFriendsRow, error)
 	ListIncomingInvitations(ctx context.Context, inviteeUserID uuid.UUID) ([]ListIncomingInvitationsRow, error)
 	ListIncomingPendingRequests(ctx context.Context, dollar_1 uuid.UUID) ([]ListIncomingPendingRequestsRow, error)
@@ -123,6 +128,7 @@ type Querier interface {
 	SetRuntimeOnline(ctx context.Context, arg SetRuntimeOnlineParams) error
 	SweepStaleRuns(ctx context.Context) ([]SweepStaleRunsRow, error)
 	TimeoutExpiredApprovals(ctx context.Context) ([]TimeoutExpiredApprovalsRow, error)
+	TouchConversationLastMessageAt(ctx context.Context, id uuid.UUID) error
 	UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent, error)
 	UpdateMemberRole(ctx context.Context, arg UpdateMemberRoleParams) error
 	UpdateRuntimeHeartbeat(ctx context.Context, arg UpdateRuntimeHeartbeatParams) error
@@ -131,6 +137,7 @@ type Querier interface {
 	UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams) (Workspace, error)
 	UpsertBlockRelationship(ctx context.Context, arg UpsertBlockRelationshipParams) error
 	UpsertPendingRelationship(ctx context.Context, arg UpsertPendingRelationshipParams) error
+	UpsertReadState(ctx context.Context, arg UpsertReadStateParams) error
 }
 
 var _ Querier = (*Queries)(nil)
