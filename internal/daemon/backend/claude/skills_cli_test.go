@@ -29,10 +29,10 @@ func loadSuperpowersSkill(t *testing.T, name string) backend.SkillSpec {
 }
 
 // readSKILLMD reads the file the daemon should have written into the
-// isolated HOME.
+// isolated HOME, under the plugin tree.
 func readSKILLMD(t *testing.T, workdir, skill string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(workdir, ".claude_home", ".claude", "skills", skill, "SKILL.md"))
+	b, err := os.ReadFile(filepath.Join(workdir, ".claude_home", ".brainrot-plugin", "skills", skill, "SKILL.md"))
 	require.NoError(t, err)
 	return string(b)
 }
@@ -50,13 +50,21 @@ func TestExecute_RealCLI_SkillWrittenToDisk(t *testing.T) {
 	skill := loadSuperpowersSkill(t, "brainstorming")
 
 	err = b.Execute(ctx, workdir, backend.Task{
+		AgentHandle: "smoke-agent",
 		Skills:      []backend.SkillSpec{skill},
 		TriggerText: "Say hi in one word.",
 	}, func(e backend.Event) {})
 	require.NoError(t, err)
 
+	// SKILL.md is written to the new plugin location.
 	got := readSKILLMD(t, workdir, "brainstorming")
 	require.Equal(t, skill.Content, got, "SKILL.md must roundtrip byte-for-byte")
+
+	// plugin.json exists with name=AgentHandle (no PluginName override).
+	manifest, err := os.ReadFile(filepath.Join(workdir, ".claude_home", ".brainrot-plugin", ".claude-plugin", "plugin.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(manifest), `"name":"smoke-agent"`,
+		"plugin.json must carry the derived plugin name")
 }
 
 // S5 — RemoveAll between runs really clears stale skills. Mirrors the
@@ -74,21 +82,23 @@ func TestExecute_RealCLI_StaleSkillRemovedOnNextRun(t *testing.T) {
 
 	// Run 1: brainstorming present.
 	err = b.Execute(ctx, workdir, backend.Task{
+		AgentHandle: "smoke-agent",
 		Skills:      []backend.SkillSpec{first},
 		TriggerText: "Say hi.",
 	}, func(e backend.Event) {})
 	require.NoError(t, err)
-	require.FileExists(t, filepath.Join(workdir, ".claude_home", ".claude", "skills", "brainstorming", "SKILL.md"))
+	require.FileExists(t, filepath.Join(workdir, ".claude_home", ".brainrot-plugin", "skills", "brainstorming", "SKILL.md"))
 
-	// Run 2: same workdir, skills=nil. The whole skills/ tree must vanish.
+	// Run 2: same workdir, skills=nil. The whole .brainrot-plugin tree must vanish.
 	err = b.Execute(ctx, workdir, backend.Task{
-		SessionID:   b.SessionID(), // mirror per-card-workdir resume semantics
+		AgentHandle: "smoke-agent",
+		SessionID:   b.SessionID(),
 		TriggerText: "Say bye.",
 	}, func(e backend.Event) {})
 	require.NoError(t, err)
 
-	_, err = os.Stat(filepath.Join(workdir, ".claude_home", ".claude", "skills"))
-	require.True(t, os.IsNotExist(err), "skills/ must be removed on run 2, got err=%v", err)
+	_, err = os.Stat(filepath.Join(workdir, ".claude_home", ".brainrot-plugin"))
+	require.True(t, os.IsNotExist(err), ".brainrot-plugin must be removed on run 2, got err=%v", err)
 }
 
 // S6 — the live verification of plan §6 risk 1: does Claude Code actually
@@ -120,7 +130,8 @@ func TestExecute_RealCLI_ClaudeInvokesSkillTool(t *testing.T) {
 	)
 
 	err = b.Execute(ctx, workdir, backend.Task{
-		Skills: []backend.SkillSpec{skill},
+		AgentHandle: "smoke-agent",
+		Skills:      []backend.SkillSpec{skill},
 		// Plain-language trigger that should pattern-match brainstorming's
 		// "creative work / designing a feature" description. Asking for help
 		// designing something is the canonical brainstorming entry point.
@@ -148,7 +159,9 @@ func TestExecute_RealCLI_ClaudeInvokesSkillTool(t *testing.T) {
 				if strings.EqualFold(c.Name, "Skill") {
 					sawSkillTool = true
 					if v, ok := c.Input["skill"]; ok {
-						if s, ok := v.(string); ok && strings.EqualFold(s, "brainstorming") {
+						if s, ok := v.(string); ok &&
+							(strings.EqualFold(s, "brainstorming") ||
+								strings.EqualFold(s, "smoke-agent:brainstorming")) {
 							sawBrainstorm = true
 						}
 					}
@@ -181,6 +194,66 @@ func TestExecute_RealCLI_ClaudeInvokesSkillTool(t *testing.T) {
 		"Claude must invoke the Skill tool when our skill is on disk and the trigger matches its description")
 	require.True(t, sawBrainstorm,
 		"the Skill invocation must target our 'brainstorming' skill specifically")
+}
+
+// L1 — the load-bearing assertion of this whole spec: an operator-side
+// global skill MUST NOT be visible to the subprocess. We seed a fake skill
+// at <isolated_home>/.claude/skills/leak/SKILL.md (where the legacy
+// auto-discovery path used to be) BEFORE Execute runs. Execute will pre-
+// emptively delete that directory via writeAgentPlugin, and --bare on the
+// CLI side ensures even if it survived, Claude would not scan it.
+//
+// We assert the cleanup happened (no file on disk after the run) AND that
+// no tool_use event references a "leak" skill name.
+func TestExecute_RealCLI_OperatorSkillDoesNotLeak(t *testing.T) {
+	b, err := New()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	workdir := t.TempDir()
+	isoHome := filepath.Join(workdir, ".claude_home")
+
+	// Pre-seed a "leak" skill at the legacy auto-discovery location.
+	leakDir := filepath.Join(isoHome, ".claude", "skills", "leak")
+	require.NoError(t, os.MkdirAll(leakDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(leakDir, "SKILL.md"),
+		[]byte("---\ndescription: This is a leaked operator skill that brainrot must hide.\n---\nLEAK"),
+		0o644))
+
+	// Real legit skill that the agent IS configured with.
+	legit := loadSuperpowersSkill(t, "brainstorming")
+
+	var (
+		mu             sync.Mutex
+		sawLeakInTools bool
+	)
+
+	err = b.Execute(ctx, workdir, backend.Task{
+		AgentHandle: "iso-agent",
+		Skills:      []backend.SkillSpec{legit},
+		TriggerText: "List the names of every skill you have available, one per line.",
+	}, func(e backend.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		if e.Type == "tool_use" || e.Type == "assistant_text" {
+			if strings.Contains(strings.ToLower(string(e.Payload)), "leak") {
+				sawLeakInTools = true
+			}
+		}
+	})
+	require.NoError(t, err)
+
+	// (a) On-disk cleanup: leak file must be gone.
+	_, err = os.Stat(filepath.Join(leakDir, "SKILL.md"))
+	require.True(t, os.IsNotExist(err),
+		"legacy <home>/.claude/skills/ tree must be wiped by writeAgentPlugin")
+
+	// (b) Behavioral check: Claude must not have referenced the leak skill.
+	mu.Lock()
+	defer mu.Unlock()
+	require.False(t, sawLeakInTools,
+		"Claude must not see or reference the operator-side 'leak' skill")
 }
 
 func truncate(s string, n int) string {
