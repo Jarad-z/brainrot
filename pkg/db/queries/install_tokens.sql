@@ -8,4 +8,4 @@ UPDATE install_token
  WHERE token_hash = $1
    AND consumed_at IS NULL
    AND expires_at > now()
-RETURNING workspace_id;
+RETURNING workspace_id, created_by;

@@ -22,7 +22,7 @@ type Querier interface {
 	// Used by CancelActiveRun to prevent zombie queued messages from being
 	// resurrected by a future Run.Complete -> promoteQueued.
 	ClearQueuedMessagesForCard(ctx context.Context, taskCardID uuid.UUID) error
-	ConsumeInstallToken(ctx context.Context, arg ConsumeInstallTokenParams) (uuid.UUID, error)
+	ConsumeInstallToken(ctx context.Context, arg ConsumeInstallTokenParams) (ConsumeInstallTokenRow, error)
 	CountPendingApprovalsForUser(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountWorkspaceOwners(ctx context.Context, workspaceID uuid.UUID) (int32, error)
 	CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error)
@@ -42,6 +42,9 @@ type Querier interface {
 	DeleteTaskCard(ctx context.Context, id uuid.UUID) error
 	EnqueueTask(ctx context.Context, arg EnqueueTaskParams) (AgentTaskQueue, error)
 	FinishRun(ctx context.Context, arg FinishRunParams) error
+	// Returns the (workspace, user)'s active runtime if it exists. Used by
+	// Register() to decide between "create new row" vs "replace secret on existing".
+	GetActiveRuntimeForUser(ctx context.Context, arg GetActiveRuntimeForUserParams) (AgentRuntime, error)
 	GetAgent(ctx context.Context, id uuid.UUID) (Agent, error)
 	GetAgentByHandle(ctx context.Context, arg GetAgentByHandleParams) (Agent, error)
 	GetApproval(ctx context.Context, id uuid.UUID) (ApprovalRequest, error)
@@ -88,14 +91,18 @@ type Querier interface {
 	// which then causes SweepStaleRuns to fail any in-flight run as
 	// "runtime_offline" — exactly the symptom that broke TestE2E_RunFailure.
 	//
-	// INVARIANT: agent_runtime.last_heartbeat is never reset to NULL after the
-	// runtime's first heartbeat. The column starts NULL on CreateRuntime and is
-	// only ever set forward by UpdateRuntimeHeartbeat. If a future migration
-	// breaks this invariant, this sweeper will silently leave the affected
-	// runtimes stuck online=true.
+	// INVARIANT: when agent_runtime.online is true, last_heartbeat is non-NULL.
+	// The column starts NULL on CreateRuntime and is only ever set forward by
+	// UpdateRuntimeHeartbeat. ReplaceRuntimeSecret resets it to NULL but also
+	// forces online=false in the same statement, so this sweeper's WHERE clause
+	// (online=true AND last_heartbeat IS NOT NULL) remains correct.
 	MarkRuntimesStale(ctx context.Context) ([]MarkRuntimesStaleRow, error)
 	NextQueuedMessage(ctx context.Context, taskCardID uuid.UUID) (Message, error)
 	NextSeqForRun(ctx context.Context, taskRunID *uuid.UUID) (int32, error)
+	// When the same user re-registers from the same machine (lost credentials,
+	// desktop reinstall, etc.), keep the existing runtime row so agents pinned to
+	// it keep working — just rotate the secret and refresh host/os/arch.
+	ReplaceRuntimeSecret(ctx context.Context, arg ReplaceRuntimeSecretParams) (AgentRuntime, error)
 	RevokeRuntime(ctx context.Context, id uuid.UUID) error
 	SetArtifactExcluded(ctx context.Context, arg SetArtifactExcludedParams) error
 	SetRunAwaitingApproval(ctx context.Context, id uuid.UUID) error

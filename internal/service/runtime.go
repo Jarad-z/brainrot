@@ -69,9 +69,16 @@ func (s *Runtime) IssueInstallToken(ctx context.Context, wsID, caller uuid.UUID,
 	return tok, exp, nil
 }
 
-// Register consumes the install token and creates a runtime row.
-// Returns the runtime + the plaintext secret. The secret is bcrypt-hashed
-// before storage and is never retrievable again.
+// Register consumes the install token and creates (or replaces) the caller's
+// runtime row for this workspace. Returns the runtime + the plaintext secret.
+// The secret is bcrypt-hashed before storage and is never retrievable again.
+//
+// Per-(workspace, user) uniqueness: each member has exactly one active runtime
+// per workspace. If the same user re-registers (lost credentials, desktop
+// reinstall, machine swap), we keep the existing runtime id and just rotate
+// the secret + refresh host metadata. This means any agents pinned to that
+// runtime keep working without re-publishing — they belong to the user, not
+// to a specific install of their daemon.
 func (s *Runtime) Register(ctx context.Context, installToken, host, osName, arch, name string) (dbgen.AgentRuntime, string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -80,7 +87,7 @@ func (s *Runtime) Register(ctx context.Context, installToken, host, osName, arch
 	defer tx.Rollback(ctx)
 	qtx := s.q.WithTx(tx)
 
-	wsID, err := qtx.ConsumeInstallToken(ctx, dbgen.ConsumeInstallTokenParams{
+	row, err := qtx.ConsumeInstallToken(ctx, dbgen.ConsumeInstallTokenParams{
 		TokenHash:         auth.HashInstallToken(installToken),
 		ConsumedRuntimeID: nil,
 	})
@@ -99,8 +106,35 @@ func (s *Runtime) Register(ctx context.Context, installToken, host, osName, arch
 	if err != nil {
 		return dbgen.AgentRuntime{}, "", err
 	}
+
+	existing, lookupErr := qtx.GetActiveRuntimeForUser(ctx, dbgen.GetActiveRuntimeForUserParams{
+		WorkspaceID: row.WorkspaceID,
+		UserID:      row.CreatedBy,
+	})
+	switch {
+	case lookupErr == nil:
+		// Re-registration — rotate secret, refresh metadata, keep id.
+		updated, err := qtx.ReplaceRuntimeSecret(ctx, dbgen.ReplaceRuntimeSecretParams{
+			ID:         existing.ID,
+			SecretHash: hash,
+			Host:       textOrNull(host),
+			Os:         textOrNull(osName),
+			Arch:       textOrNull(arch),
+			Name:       name,
+		})
+		if err != nil {
+			return dbgen.AgentRuntime{}, "", err
+		}
+		return updated, secret, tx.Commit(ctx)
+	case errors.Is(lookupErr, pgx.ErrNoRows):
+		// First registration for this (workspace, user) — fall through.
+	default:
+		return dbgen.AgentRuntime{}, "", lookupErr
+	}
+
 	r, err := qtx.CreateRuntime(ctx, dbgen.CreateRuntimeParams{
-		WorkspaceID: wsID,
+		WorkspaceID: row.WorkspaceID,
+		UserID:      row.CreatedBy,
 		Name:        name,
 		Host:        textOrNull(host),
 		Os:          textOrNull(osName),

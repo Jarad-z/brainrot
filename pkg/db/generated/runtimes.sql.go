@@ -13,12 +13,13 @@ import (
 )
 
 const createRuntime = `-- name: CreateRuntime :one
-INSERT INTO agent_runtime (workspace_id, name, host, os, arch, secret_hash, capacity)
-VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, workspace_id, name, host, os, arch, secret_hash, capacity, revoked, online, last_heartbeat, created_at
+INSERT INTO agent_runtime (workspace_id, user_id, name, host, os, arch, secret_hash, capacity)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, workspace_id, name, host, os, arch, secret_hash, capacity, revoked, online, last_heartbeat, created_at, user_id
 `
 
 type CreateRuntimeParams struct {
 	WorkspaceID uuid.UUID   `json:"workspace_id"`
+	UserID      uuid.UUID   `json:"user_id"`
 	Name        string      `json:"name"`
 	Host        pgtype.Text `json:"host"`
 	Os          pgtype.Text `json:"os"`
@@ -30,6 +31,7 @@ type CreateRuntimeParams struct {
 func (q *Queries) CreateRuntime(ctx context.Context, arg CreateRuntimeParams) (AgentRuntime, error) {
 	row := q.db.QueryRow(ctx, createRuntime,
 		arg.WorkspaceID,
+		arg.UserID,
 		arg.Name,
 		arg.Host,
 		arg.Os,
@@ -51,12 +53,46 @@ func (q *Queries) CreateRuntime(ctx context.Context, arg CreateRuntimeParams) (A
 		&i.Online,
 		&i.LastHeartbeat,
 		&i.CreatedAt,
+		&i.UserID,
+	)
+	return i, err
+}
+
+const getActiveRuntimeForUser = `-- name: GetActiveRuntimeForUser :one
+SELECT id, workspace_id, name, host, os, arch, secret_hash, capacity, revoked, online, last_heartbeat, created_at, user_id FROM agent_runtime
+WHERE workspace_id = $1 AND user_id = $2 AND revoked = false
+`
+
+type GetActiveRuntimeForUserParams struct {
+	WorkspaceID uuid.UUID `json:"workspace_id"`
+	UserID      uuid.UUID `json:"user_id"`
+}
+
+// Returns the (workspace, user)'s active runtime if it exists. Used by
+// Register() to decide between "create new row" vs "replace secret on existing".
+func (q *Queries) GetActiveRuntimeForUser(ctx context.Context, arg GetActiveRuntimeForUserParams) (AgentRuntime, error) {
+	row := q.db.QueryRow(ctx, getActiveRuntimeForUser, arg.WorkspaceID, arg.UserID)
+	var i AgentRuntime
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Host,
+		&i.Os,
+		&i.Arch,
+		&i.SecretHash,
+		&i.Capacity,
+		&i.Revoked,
+		&i.Online,
+		&i.LastHeartbeat,
+		&i.CreatedAt,
+		&i.UserID,
 	)
 	return i, err
 }
 
 const getRuntime = `-- name: GetRuntime :one
-SELECT id, workspace_id, name, host, os, arch, secret_hash, capacity, revoked, online, last_heartbeat, created_at FROM agent_runtime WHERE id = $1
+SELECT id, workspace_id, name, host, os, arch, secret_hash, capacity, revoked, online, last_heartbeat, created_at, user_id FROM agent_runtime WHERE id = $1
 `
 
 func (q *Queries) GetRuntime(ctx context.Context, id uuid.UUID) (AgentRuntime, error) {
@@ -75,6 +111,7 @@ func (q *Queries) GetRuntime(ctx context.Context, id uuid.UUID) (AgentRuntime, e
 		&i.Online,
 		&i.LastHeartbeat,
 		&i.CreatedAt,
+		&i.UserID,
 	)
 	return i, err
 }
@@ -103,7 +140,7 @@ func (q *Queries) GetRuntimeWithSecret(ctx context.Context, id uuid.UUID) (GetRu
 }
 
 const listRuntimesByWorkspace = `-- name: ListRuntimesByWorkspace :many
-SELECT id, workspace_id, name, host, os, arch, secret_hash, capacity, revoked, online, last_heartbeat, created_at FROM agent_runtime
+SELECT id, workspace_id, name, host, os, arch, secret_hash, capacity, revoked, online, last_heartbeat, created_at, user_id FROM agent_runtime
 WHERE workspace_id = $1 AND revoked = false
 ORDER BY created_at DESC
 `
@@ -130,6 +167,7 @@ func (q *Queries) ListRuntimesByWorkspace(ctx context.Context, workspaceID uuid.
 			&i.Online,
 			&i.LastHeartbeat,
 			&i.CreatedAt,
+			&i.UserID,
 		); err != nil {
 			return nil, err
 		}
@@ -163,11 +201,11 @@ type MarkRuntimesStaleRow struct {
 // which then causes SweepStaleRuns to fail any in-flight run as
 // "runtime_offline" — exactly the symptom that broke TestE2E_RunFailure.
 //
-// INVARIANT: agent_runtime.last_heartbeat is never reset to NULL after the
-// runtime's first heartbeat. The column starts NULL on CreateRuntime and is
-// only ever set forward by UpdateRuntimeHeartbeat. If a future migration
-// breaks this invariant, this sweeper will silently leave the affected
-// runtimes stuck online=true.
+// INVARIANT: when agent_runtime.online is true, last_heartbeat is non-NULL.
+// The column starts NULL on CreateRuntime and is only ever set forward by
+// UpdateRuntimeHeartbeat. ReplaceRuntimeSecret resets it to NULL but also
+// forces online=false in the same statement, so this sweeper's WHERE clause
+// (online=true AND last_heartbeat IS NOT NULL) remains correct.
 func (q *Queries) MarkRuntimesStale(ctx context.Context) ([]MarkRuntimesStaleRow, error) {
 	rows, err := q.db.Query(ctx, markRuntimesStale)
 	if err != nil {
@@ -186,6 +224,59 @@ func (q *Queries) MarkRuntimesStale(ctx context.Context) ([]MarkRuntimesStaleRow
 		return nil, err
 	}
 	return items, nil
+}
+
+const replaceRuntimeSecret = `-- name: ReplaceRuntimeSecret :one
+UPDATE agent_runtime
+SET secret_hash = $2,
+    host = $3,
+    os = $4,
+    arch = $5,
+    name = $6,
+    online = false,
+    last_heartbeat = NULL
+WHERE id = $1
+RETURNING id, workspace_id, name, host, os, arch, secret_hash, capacity, revoked, online, last_heartbeat, created_at, user_id
+`
+
+type ReplaceRuntimeSecretParams struct {
+	ID         uuid.UUID   `json:"id"`
+	SecretHash string      `json:"secret_hash"`
+	Host       pgtype.Text `json:"host"`
+	Os         pgtype.Text `json:"os"`
+	Arch       pgtype.Text `json:"arch"`
+	Name       string      `json:"name"`
+}
+
+// When the same user re-registers from the same machine (lost credentials,
+// desktop reinstall, etc.), keep the existing runtime row so agents pinned to
+// it keep working — just rotate the secret and refresh host/os/arch.
+func (q *Queries) ReplaceRuntimeSecret(ctx context.Context, arg ReplaceRuntimeSecretParams) (AgentRuntime, error) {
+	row := q.db.QueryRow(ctx, replaceRuntimeSecret,
+		arg.ID,
+		arg.SecretHash,
+		arg.Host,
+		arg.Os,
+		arg.Arch,
+		arg.Name,
+	)
+	var i AgentRuntime
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Host,
+		&i.Os,
+		&i.Arch,
+		&i.SecretHash,
+		&i.Capacity,
+		&i.Revoked,
+		&i.Online,
+		&i.LastHeartbeat,
+		&i.CreatedAt,
+		&i.UserID,
+	)
+	return i, err
 }
 
 const revokeRuntime = `-- name: RevokeRuntime :exec

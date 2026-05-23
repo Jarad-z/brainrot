@@ -139,8 +139,30 @@ func NewAgent(pool *pgxpool.Pool, q *dbgen.Queries, ws *Workspace) *Agent {
 	return &Agent{pool: pool, q: q, ws: ws}
 }
 
+// requireAgentOwner returns nil iff the caller is the user that owns the
+// runtime the agent runs on. agents are a per-user resource — only the
+// publisher can modify or archive theirs. Workspace owners do not get an
+// override (deliberate; if a member leaves the workspace, their agents go
+// with them).
+func (a *Agent) requireAgentOwner(ctx context.Context, runtimeID, caller uuid.UUID) error {
+	r, err := a.q.GetRuntime(ctx, runtimeID)
+	if err != nil {
+		return err
+	}
+	if r.UserID != caller {
+		return ErrForbidden
+	}
+	return nil
+}
+
 func (a *Agent) Create(ctx context.Context, caller uuid.UUID, in AgentInput) (dbgen.Agent, error) {
-	if err := a.ws.requireRole(ctx, in.WorkspaceID, caller, RoleOwner, RoleEditor); err != nil {
+	// Must be a workspace member at all (any role) AND must own the runtime
+	// they're publishing on. The runtime ownership check enforces that
+	// members can only publish agents on their own machine.
+	if err := a.ws.requireRole(ctx, in.WorkspaceID, caller, RoleOwner, RoleEditor, RoleViewer); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := a.requireAgentOwner(ctx, in.RuntimeID, caller); err != nil {
 		return dbgen.Agent{}, err
 	}
 	if err := validateHandle(in.Handle); err != nil {
@@ -224,13 +246,13 @@ func (a *Agent) ListByWorkspace(ctx context.Context, wsID uuid.UUID, caller uuid
 }
 
 // Update mutates everything except workspace_id / runtime_id / handle. The
-// caller must be owner or editor in the agent's workspace.
+// caller must own the runtime the agent runs on (self-only).
 func (a *Agent) Update(ctx context.Context, caller, agentID uuid.UUID, in AgentInput) (dbgen.Agent, error) {
 	cur, err := a.q.GetAgent(ctx, agentID)
 	if err != nil {
 		return dbgen.Agent{}, err
 	}
-	if err := a.ws.requireRole(ctx, cur.WorkspaceID, caller, RoleOwner, RoleEditor); err != nil {
+	if err := a.requireAgentOwner(ctx, cur.RuntimeID, caller); err != nil {
 		return dbgen.Agent{}, err
 	}
 	if err := validateInstructions(in.Instructions); err != nil {
@@ -289,7 +311,7 @@ func (a *Agent) Archive(ctx context.Context, agentID, caller uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if err := a.ws.requireRole(ctx, row.WorkspaceID, caller, RoleOwner, RoleEditor); err != nil {
+	if err := a.requireAgentOwner(ctx, row.RuntimeID, caller); err != nil {
 		return err
 	}
 	return a.q.ArchiveAgent(ctx, agentID)

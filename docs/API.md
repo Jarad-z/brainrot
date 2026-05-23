@@ -687,10 +687,10 @@ Cookie: brainrot_session=...
 | `POST /workspaces/{id}/install-tokens` | 任意成员（owner/editor/viewer） | `403` | daemon 是 per-(user, workspace) 本机资源 |
 | `GET /workspaces/{id}/runtimes` | 任意成员（owner/editor/viewer） | `403` | |
 | `GET /workspaces/{id}/agents` | 任意成员 | `403` | |
-| `POST /workspaces/{id}/agents` | `owner` / `editor` | `403` | |
+| `POST /workspaces/{id}/agents` | 任意成员 + **必须是 runtime 的归属用户** | `403` | 只能在自己的机器上发布 agent |
 | `GET /agents/{id}` | 任意 ws 成员 | `403` / `404` | |
-| `PATCH /agents/{id}` | `owner` / `editor` | `403` | partial update |
-| `DELETE /agents/{id}` | `owner` / `editor` | `403` | 软删 (archive) |
+| `PATCH /agents/{id}` | **agent 跑在哪个用户的 runtime 上** | `403` | self-only：发布者本人才能改 |
+| `DELETE /agents/{id}` | **agent 跑在哪个用户的 runtime 上** | `403` | self-only：发布者本人才能归档 |
 | `POST /workspaces/{id}/projects` | `owner` / `editor` | `403` | |
 | `GET /workspaces/{id}/projects` | 任意成员 | `403` | |
 | `GET /workspaces/{id}/approvals` | 任意成员 | `403` | |

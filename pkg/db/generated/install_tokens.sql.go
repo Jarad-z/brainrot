@@ -18,7 +18,7 @@ UPDATE install_token
  WHERE token_hash = $1
    AND consumed_at IS NULL
    AND expires_at > now()
-RETURNING workspace_id
+RETURNING workspace_id, created_by
 `
 
 type ConsumeInstallTokenParams struct {
@@ -26,11 +26,16 @@ type ConsumeInstallTokenParams struct {
 	ConsumedRuntimeID *uuid.UUID `json:"consumed_runtime_id"`
 }
 
-func (q *Queries) ConsumeInstallToken(ctx context.Context, arg ConsumeInstallTokenParams) (uuid.UUID, error) {
+type ConsumeInstallTokenRow struct {
+	WorkspaceID uuid.UUID `json:"workspace_id"`
+	CreatedBy   uuid.UUID `json:"created_by"`
+}
+
+func (q *Queries) ConsumeInstallToken(ctx context.Context, arg ConsumeInstallTokenParams) (ConsumeInstallTokenRow, error) {
 	row := q.db.QueryRow(ctx, consumeInstallToken, arg.TokenHash, arg.ConsumedRuntimeID)
-	var workspace_id uuid.UUID
-	err := row.Scan(&workspace_id)
-	return workspace_id, err
+	var i ConsumeInstallTokenRow
+	err := row.Scan(&i.WorkspaceID, &i.CreatedBy)
+	return i, err
 }
 
 const createInstallToken = `-- name: CreateInstallToken :exec

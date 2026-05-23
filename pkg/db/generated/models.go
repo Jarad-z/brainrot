@@ -44,6 +44,7 @@ type AgentRuntime struct {
 	Online        bool        `json:"online"`
 	LastHeartbeat *time.Time  `json:"last_heartbeat"`
 	CreatedAt     time.Time   `json:"created_at"`
+	UserID        uuid.UUID   `json:"user_id"`
 }
 
 type AgentTaskQueue struct {
