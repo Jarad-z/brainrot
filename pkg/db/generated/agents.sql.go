@@ -28,9 +28,10 @@ func (q *Queries) ArchiveAgent(ctx context.Context, id uuid.UUID) error {
 const createAgent = `-- name: CreateAgent :one
 INSERT INTO agent (
   workspace_id, runtime_id, handle, name, avatar_url,
-  description, instructions, model, custom_env, custom_args, mcp_config, skills
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-RETURNING id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills
+  description, instructions, model, custom_env, custom_args, mcp_config, skills,
+  plugin_name
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+RETURNING id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills, plugin_name
 `
 
 type CreateAgentParams struct {
@@ -46,6 +47,7 @@ type CreateAgentParams struct {
 	CustomArgs   []byte      `json:"custom_args"`
 	McpConfig    []byte      `json:"mcp_config"`
 	Skills       []byte      `json:"skills"`
+	PluginName   pgtype.Text `json:"plugin_name"`
 }
 
 func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error) {
@@ -62,6 +64,7 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		arg.CustomArgs,
 		arg.McpConfig,
 		arg.Skills,
+		arg.PluginName,
 	)
 	var i Agent
 	err := row.Scan(
@@ -82,12 +85,13 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Skills,
+		&i.PluginName,
 	)
 	return i, err
 }
 
 const getAgent = `-- name: GetAgent :one
-SELECT id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills FROM agent WHERE id = $1 AND archived = false
+SELECT id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills, plugin_name FROM agent WHERE id = $1 AND archived = false
 `
 
 func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
@@ -111,12 +115,13 @@ func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Skills,
+		&i.PluginName,
 	)
 	return i, err
 }
 
 const getAgentByHandle = `-- name: GetAgentByHandle :one
-SELECT id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills FROM agent
+SELECT id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills, plugin_name FROM agent
 WHERE workspace_id = $1 AND lower(handle) = lower($2) AND archived = false
 `
 
@@ -146,12 +151,13 @@ func (q *Queries) GetAgentByHandle(ctx context.Context, arg GetAgentByHandlePara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Skills,
+		&i.PluginName,
 	)
 	return i, err
 }
 
 const listAgentsByWorkspace = `-- name: ListAgentsByWorkspace :many
-SELECT id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills FROM agent WHERE workspace_id = $1 AND archived = false ORDER BY handle
+SELECT id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills, plugin_name FROM agent WHERE workspace_id = $1 AND archived = false ORDER BY handle
 `
 
 func (q *Queries) ListAgentsByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]Agent, error) {
@@ -181,6 +187,7 @@ func (q *Queries) ListAgentsByWorkspace(ctx context.Context, workspaceID uuid.UU
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Skills,
+			&i.PluginName,
 		); err != nil {
 			return nil, err
 		}
@@ -196,10 +203,10 @@ const updateAgent = `-- name: UpdateAgent :one
 UPDATE agent
    SET name = $2, avatar_url = $3, description = $4, instructions = $5,
        model = $6, custom_env = $7, custom_args = $8, mcp_config = $9,
-       skills = $10,
+       skills = $10, plugin_name = $11,
        updated_at = now()
  WHERE id = $1
-RETURNING id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills
+RETURNING id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills, plugin_name
 `
 
 type UpdateAgentParams struct {
@@ -213,6 +220,7 @@ type UpdateAgentParams struct {
 	CustomArgs   []byte      `json:"custom_args"`
 	McpConfig    []byte      `json:"mcp_config"`
 	Skills       []byte      `json:"skills"`
+	PluginName   pgtype.Text `json:"plugin_name"`
 }
 
 func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent, error) {
@@ -227,6 +235,7 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent
 		arg.CustomArgs,
 		arg.McpConfig,
 		arg.Skills,
+		arg.PluginName,
 	)
 	var i Agent
 	err := row.Scan(
@@ -247,6 +256,7 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Skills,
+		&i.PluginName,
 	)
 	return i, err
 }

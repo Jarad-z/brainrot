@@ -29,6 +29,7 @@ type Agent struct {
 	CreatedAt    time.Time   `json:"created_at"`
 	UpdatedAt    time.Time   `json:"updated_at"`
 	Skills       []byte      `json:"skills"`
+	PluginName   pgtype.Text `json:"plugin_name"`
 }
 
 type AgentRuntime struct {
