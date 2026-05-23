@@ -59,3 +59,69 @@ func TestFriend_SearchByEmail_OK(t *testing.T) {
 		t.Fatalf("expected none, got %q", got.RelationshipStatus)
 	}
 }
+
+func TestFriend_SendRequest_Self(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	fr := service.NewFriend(pool, q, events.NewBus())
+	a := testdb.MakeUser(t, ctx, pool, "a@x.com", "A")
+	if err := fr.SendRequest(ctx, a, a); err != service.ErrSelfTarget {
+		t.Fatalf("want ErrSelfTarget, got %v", err)
+	}
+}
+
+func TestFriend_SendRequest_BlockedByPeer(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	fr := service.NewFriend(pool, q, events.NewBus())
+	a := testdb.MakeUser(t, ctx, pool, "a@x.com", "A")
+	b := testdb.MakeUser(t, ctx, pool, "b@x.com", "B")
+	if err := fr.Block(ctx, b, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := fr.SendRequest(ctx, a, b); err != service.ErrBlockedByPeer {
+		t.Fatalf("want ErrBlockedByPeer, got %v", err)
+	}
+}
+
+func TestFriend_AcceptRequest_HappyPath(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	bus := events.NewBus()
+	fr := service.NewFriend(pool, q, bus)
+	a := testdb.MakeUser(t, ctx, pool, "a@x.com", "A")
+	b := testdb.MakeUser(t, ctx, pool, "b@x.com", "B")
+	if err := fr.SendRequest(ctx, a, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := fr.AcceptRequest(ctx, b, a); err != nil {
+		t.Fatal(err)
+	}
+	friends, err := fr.ListFriends(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(friends) != 1 || friends[0].ID != b {
+		t.Fatalf("expected one friend = b, got %+v", friends)
+	}
+}
+
+func TestFriend_DeclineRequest_RemovesRow(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	fr := service.NewFriend(pool, q, events.NewBus())
+	a := testdb.MakeUser(t, ctx, pool, "a@x.com", "A")
+	b := testdb.MakeUser(t, ctx, pool, "b@x.com", "B")
+	_ = fr.SendRequest(ctx, a, b)
+	if err := fr.DeclineRequest(ctx, b, a); err != nil {
+		t.Fatal(err)
+	}
+	reqs, _ := fr.ListPendingRequests(ctx, b)
+	if len(reqs) != 0 {
+		t.Fatalf("expected 0 pending, got %d", len(reqs))
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zhangtema/brainrot/internal/events"
+	"github.com/zhangtema/brainrot/internal/realtime"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
@@ -116,4 +117,136 @@ func relationshipStatusFor(row *dbgen.UserRelationship, caller uuid.UUID) string
 		return RelPendingIncoming
 	}
 	return RelNone
+}
+
+func (s *Friend) SendRequest(ctx context.Context, fromID, toID uuid.UUID) error {
+	if fromID == toID {
+		return ErrSelfTarget
+	}
+	rel, err := s.q.GetRelationship(ctx, dbgen.GetRelationshipParams{Column1: fromID, Column2: toID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		switch rel.Status {
+		case "accepted":
+			return ErrAlreadyFriends
+		case "pending":
+			return ErrRequestExists
+		case "blocked":
+			if rel.ActorID == fromID {
+				return ErrBlockedByMe
+			}
+			return ErrBlockedByPeer
+		}
+	}
+	if err := s.q.UpsertPendingRelationship(ctx, dbgen.UpsertPendingRelationshipParams{Column1: fromID, Column2: toID}); err != nil {
+		return err
+	}
+	s.bus.Publish(events.Event{
+		Type: events.FriendRequestSent, Scope: realtime.ScopeUser, ID: toID,
+		Payload: map[string]any{"from_id": fromID},
+	})
+	return nil
+}
+
+func (s *Friend) AcceptRequest(ctx context.Context, userID, fromID uuid.UUID) error {
+	rel, err := s.q.GetRelationship(ctx, dbgen.GetRelationshipParams{Column1: userID, Column2: fromID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFriends
+		}
+		return err
+	}
+	if rel.Status != "pending" || rel.ActorID != fromID {
+		return ErrNotFriends
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	qtx := s.q.WithTx(tx)
+	if err := qtx.SetRelationshipAccepted(ctx, dbgen.SetRelationshipAcceptedParams{
+		Column1: userID, Column2: fromID, ActorID: userID,
+	}); err != nil {
+		return err
+	}
+	if _, err := qtx.GetOrCreateConversation(ctx, dbgen.GetOrCreateConversationParams{Column1: userID, Column2: fromID}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.bus.Publish(events.Event{
+		Type: events.FriendRequestAccepted, Scope: realtime.ScopeUser, ID: fromID,
+		Payload: map[string]any{"by_user_id": userID},
+	})
+	return nil
+}
+
+func (s *Friend) DeclineRequest(ctx context.Context, userID, fromID uuid.UUID) error {
+	rel, err := s.q.GetRelationship(ctx, dbgen.GetRelationshipParams{Column1: userID, Column2: fromID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if rel.Status != "pending" || rel.ActorID != fromID {
+		return nil
+	}
+	if err := s.q.DeleteRelationship(ctx, dbgen.DeleteRelationshipParams{Column1: userID, Column2: fromID}); err != nil {
+		return err
+	}
+	s.bus.Publish(events.Event{
+		Type: events.FriendRequestDeclined, Scope: realtime.ScopeUser, ID: fromID,
+		Payload: map[string]any{"by_user_id": userID},
+	})
+	return nil
+}
+
+func (s *Friend) ListPendingRequests(ctx context.Context, userID uuid.UUID) ([]UserSummary, error) {
+	rows, err := s.q.ListIncomingPendingRequests(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]UserSummary, 0, len(rows))
+	for _, r := range rows {
+		var ap *string
+		if r.AvatarUrl.Valid {
+			v := r.AvatarUrl.String
+			ap = &v
+		}
+		// Caller-relative ID = the other party (not us)
+		other := r.UserLo
+		if other == userID {
+			other = r.UserHi
+		}
+		out = append(out, UserSummary{
+			ID: other, Name: r.Name, Email: r.Email, AvatarURL: ap,
+			RelationshipStatus: RelPendingIncoming,
+		})
+	}
+	return out, nil
+}
+
+func (s *Friend) ListFriends(ctx context.Context, userID uuid.UUID) ([]UserSummary, error) {
+	rows, err := s.q.ListFriends(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]UserSummary, 0, len(rows))
+	for _, r := range rows {
+		var ap *string
+		if r.AvatarUrl.Valid {
+			v := r.AvatarUrl.String
+			ap = &v
+		}
+		out = append(out, UserSummary{
+			ID: r.OtherID, Name: r.Name, Email: r.Email, AvatarURL: ap,
+			RelationshipStatus: RelAccepted,
+		})
+	}
+	return out, nil
 }
