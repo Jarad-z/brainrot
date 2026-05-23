@@ -14,12 +14,16 @@
 
 ## Working notes
 
-- All commands run from `backend/` or `frontend/` (no root-level scripts). Use absolute paths in this plan; the engineer should `cd backend` or `cd frontend` as appropriate.
+- All commands run from the **worktree** (`backend/.worktrees/feature-friend-dm/` or `frontend/.worktrees/feature-friend-dm/`), not from `backend/` or `frontend/`. Branch: `feature/friend-dm` in both repos.
 - Postgres runs on `localhost:5433` (not 5432) — see `backend/CLAUDE.md`.
-- After every backend service change: run `code-reviewer` agent on the diff, then `go test -short ./...`. **Do not commit on red.**
+- **Test invocation** (this is critical): all `handler/*_test.go` and `service/*_test.go` files in this repo use `//go:build integration`. `go test -short ./...` will report `[no test files]` for those packages and skip the new tests. Always run:
+  - `go test -tags=integration ./internal/service/... ./internal/handler/...` for the new tests in each task
+  - `go test -short ./...` as a sanity-only baseline (does not exercise new tests)
+- After every backend service change: run `code-reviewer` agent on the diff, then `go test -tags=integration ./...`. **Do not commit on red.**
 - After every frontend change: `pnpm typecheck && pnpm lint && pnpm test`.
 - No `-race` flag on Windows (no gcc toolchain).
-- `golang-migrate` opaque file URL on Windows: `file:D:/brainrot-workspace/backend/migrations`.
+- `golang-migrate` opaque file URL on Windows: `file:D:/brainrot-workspace/backend/.worktrees/feature-friend-dm/migrations`.
+- New `_test.go` files MUST start with `//go:build integration` build tag (match existing pattern in `internal/service` and `internal/handler`).
 
 ---
 
