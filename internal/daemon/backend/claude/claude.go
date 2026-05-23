@@ -319,7 +319,12 @@ var skillNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 // authoritative, but the daemon must not trust snapshot contents (a tampered
 // PluginName like "../escape" could otherwise reach the plugin manifest dir
 // via filepath.Join).
-var pluginNameRE = regexp.MustCompile(`^[a-zA-Z0-9_\-\p{L}]{1,64}$`)
+// Character class mirrors service-layer validatePluginName: any Unicode
+// letter or digit, plus underscore and dash. \p{L} covers letters
+// (incl. CJK like 脚本); \p{N} covers digits in all scripts to match the
+// service-layer use of unicode.IsDigit. ASCII a-zA-Z0-9 are a strict
+// subset of \p{L}\p{N} but kept explicit for grep-ability.
+var pluginNameRE = regexp.MustCompile(`^[a-zA-Z0-9_\-\p{L}\p{N}]{1,64}$`)
 
 // derivePluginName returns the plugin name to write into plugin.json. Empty
 // PluginName means "derive from AgentHandle". AgentHandle is itself guarded

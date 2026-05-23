@@ -33,10 +33,11 @@ func validateInstructions(s string) error {
 }
 
 // Skills constants and helpers. Each skill is materialized by the daemon
-// under ~/.claude/skills/<name>/SKILL.md inside the per-(card,agent) isolated
-// HOME. Defense in depth: this regex is mirrored in
-// internal/daemon/backend/claude as well, because the daemon must not trust
-// snapshot contents blindly (path-traversal protection).
+// under <isolated_home>/.brainrot-plugin/skills/<name>/SKILL.md inside a
+// per-(card, agent) plugin tree, which the CLI loads explicitly via
+// --plugin-dir under --bare mode. Defense in depth: this regex is
+// mirrored in internal/daemon/backend/claude as well, because the daemon
+// must not trust snapshot contents blindly (path-traversal protection).
 const (
 	skillsMaxCount       = 20
 	skillContentMaxBytes = 64 * 1024 // 64 KB

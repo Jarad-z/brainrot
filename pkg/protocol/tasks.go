@@ -28,8 +28,9 @@ type AgentSnapshot struct {
 }
 
 // SkillSpec is a single agent-scoped skill bundle. The daemon materializes
-// each one as ~/.claude/skills/<name>/SKILL.md inside the isolated HOME so
-// the Claude CLI picks it up like a user-installed skill.
+// each one as <isolated_home>/.brainrot-plugin/skills/<name>/SKILL.md
+// inside a per-(card, agent) plugin tree, which the CLI loads explicitly
+// via --plugin-dir under --bare mode (auto-discovery is off by design).
 type SkillSpec struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
