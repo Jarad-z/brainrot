@@ -48,22 +48,26 @@ Two CLI changes, both supported by upstream Claude Code as of v2.1.150:
 
 **Discovered during Task 6 verification (2026-05-24):** upstream docs state plainly that *"Bare mode skips OAuth and keychain reads. Anthropic authentication must come from `ANTHROPIC_API_KEY` or an `apiKeyHelper` in the JSON passed to `--settings`."* Empirically confirmed on CLI 2.1.150: with `--bare`, copying `~/.claude/.credentials.json` into the isolated HOME is **ignored**; the subprocess errors out with `Not logged in · Please run /login`. Without `--bare`, the same isolated HOME works fine. This is a CLI design choice, not a brainrot bug.
 
-**Empirical workaround (verified):** the OAuth `accessToken` inside `~/.claude/.credentials.json` (format `sk-ant-oat01-…`) is accepted by the Anthropic API when passed via `ANTHROPIC_API_KEY` env var, even under `--bare`. The "`oat`" segment is OAuth-access-token; the API tolerates it in the same wire slot as a real API key (`sk-ant-api03-…`).
+**Empirical workaround (verified on CLI 2.1.150):** the docs name `ANTHROPIC_API_KEY` only, but in practice the CLI also honors the standard Anthropic SDK `ANTHROPIC_AUTH_TOKEN` bearer-token slot — and that is the slot OAuth tokens go in. Empirically:
+- `ANTHROPIC_API_KEY=<sk-ant-oat01-…>` under `--bare` → `Invalid API key`
+- `ANTHROPIC_AUTH_TOKEN=<sk-ant-oat01-…>` under `--bare` → works
+
+So the OAuth `accessToken` inside `~/.claude/.credentials.json` (format `sk-ant-oat01-…`, `oat` = OAuth-access-token) must be injected as `ANTHROPIC_AUTH_TOKEN`, not `ANTHROPIC_API_KEY`. Real API keys (`sk-ant-api03-…`) belong in `ANTHROPIC_API_KEY`. Both env vars are recognized; operator-supplied either-one must not be overwritten.
 
 **Mechanism in this design.** On each `Execute`, the daemon:
 
 1. Reads the OPERATOR's `~/.claude/.credentials.json` (not the isolated HOME's copy — that one may be a stale seed from a prior run).
 2. Extracts `.claudeAiOauth.accessToken`.
-3. Sets `ANTHROPIC_API_KEY=<that token>` in the subprocess `cmd.Env`.
+3. Sets `ANTHROPIC_AUTH_TOKEN=<that token>` in the subprocess `cmd.Env`.
 
 **Why this is safe to defer refresh to the operator's HOME.** Anthropic's foreground Claude Code (the one the operator interactively uses) holds an open lease on the OAuth refresh cycle and rewrites `~/.claude/.credentials.json` when the access token expires (~8h cadence). Brainrot agent runs are minutes-to-low-hours in length and start fresh. Reading the credential file at `Execute` time captures whatever the most recent refresh produced; no run-time refresh logic is needed inside the daemon.
 
 **Failure modes handled.**
 
-- `.credentials.json` missing → daemon does NOT inject `ANTHROPIC_API_KEY` and lets `--bare` fail loudly. This is correct: the operator has not logged in. Producing a friendly error is a UX concern for a follow-up; the spec is to not silently work around it.
+- `.credentials.json` missing → daemon does NOT inject `ANTHROPIC_AUTH_TOKEN` and lets `--bare` fail loudly. This is correct: the operator has not logged in. Producing a friendly error is a UX concern for a follow-up; the spec is to not silently work around it.
 - Token JSON shape unexpected → same: log + don't inject, let `--bare` fail loudly. Brainrot will not attempt to "fix" malformed operator credentials.
 - Token expired between read and subprocess start → run fails with API auth error. Acceptable for v1; rare in practice (refresh window is ~8h).
-- Operator uses `ANTHROPIC_API_KEY` directly (no OAuth, no `.credentials.json`) → operator-side env is preserved by `isolateClaudeEnv` (it does not strip `ANTHROPIC_API_KEY`), and the daemon's OAuth-derived value would otherwise overwrite the operator's. **The daemon's injection must NOT overwrite a pre-existing `ANTHROPIC_API_KEY` in `os.Environ()`.** Order: env from operator OS → isolated-HOME rewrites → OAuth-derived `ANTHROPIC_API_KEY` only if not already set by operator → `task.CustomEnv` overrides last.
+- Operator uses `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` directly (no OAuth, no `.credentials.json`) → operator-side env is preserved by `isolateClaudeEnv` (it does not strip either), and the daemon's OAuth-derived value would otherwise overwrite the operator's. **The daemon's injection must NOT overwrite a pre-existing `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in `os.Environ()`** — checking for either signals "operator has told us how to auth". Order: env from operator OS → isolated-HOME rewrites → OAuth-derived `ANTHROPIC_AUTH_TOKEN` only if neither var is already set by operator → `task.CustomEnv` overrides last.
 
 **Out of scope.**
 

@@ -909,9 +909,9 @@ git commit -m "feat(daemon): launch claude with --bare and --plugin-dir"
 
 ---
 
-## Task 5.5: Bridge OAuth token to subprocess via ANTHROPIC_API_KEY
+## Task 5.5: Bridge OAuth token to subprocess via ANTHROPIC_AUTH_TOKEN
 
-**Discovered during Task 6 verification.** `--bare` skips OAuth/keychain reads — copying `.credentials.json` into the isolated HOME is ignored. Empirically: the OAuth `accessToken` (format `sk-ant-oat01-…`) IS accepted by the API when passed as `ANTHROPIC_API_KEY`. Spec section "OAuth credential bridging for --bare" covers the design and failure modes.
+**Discovered during Task 6 verification.** `--bare` skips OAuth/keychain reads — copying `.credentials.json` into the isolated HOME is ignored. The upstream docs name `ANTHROPIC_API_KEY`, but empirically OAuth tokens (`sk-ant-oat01-…`) are rejected there ("Invalid API key") and accepted via `ANTHROPIC_AUTH_TOKEN` (the standard Anthropic SDK bearer-token slot). Spec section "OAuth credential bridging for --bare" covers the design, the env-var split (API_KEY for api03 keys, AUTH_TOKEN for oat01 OAuth tokens), and failure modes.
 
 **Files:**
 - Modify: `internal/daemon/backend/claude/claude.go`
@@ -996,8 +996,10 @@ In `internal/daemon/backend/claude/claude.go`, add a new function (near `copyIfE
 ```go
 // readOAuthAccessToken reads the operator's Claude Code OAuth credentials
 // file (typically ~/.claude/.credentials.json) and returns the current
-// access token. Used by Execute to populate ANTHROPIC_API_KEY in the
-// subprocess env, because --bare mode skips OAuth/keychain reads (see
+// access token. Used by Execute to populate ANTHROPIC_AUTH_TOKEN in the
+// subprocess env (OAuth tokens go in the bearer-token slot, not the
+// API-key slot — empirically verified on CLI 2.1.150 despite docs naming
+// only ANTHROPIC_API_KEY), because --bare skips OAuth/keychain reads (see
 // https://code.claude.com/docs/en/headless and the spec at
 // docs/superpowers/specs/2026-05-23-bare-plugin-dir-isolation-design.md).
 //
@@ -1050,17 +1052,19 @@ baseEnv := isolateClaudeEnv(os.Environ(), isolatedHome)
 // this the subprocess errors "Not logged in". We extract the access
 // token from the OPERATOR's ~/.claude/.credentials.json (not the
 // isolated HOME's copy — that one may be a stale seed) and inject it as
-// ANTHROPIC_API_KEY. If the operator already set ANTHROPIC_API_KEY in
-// their environment, that wins (their direct API key beats our derived
-// OAuth token); if .credentials.json is missing or malformed, we log
-// and let --bare fail loudly rather than silently working around it.
-if !envHasKey(baseEnv, "ANTHROPIC_API_KEY") {
+// ANTHROPIC_AUTH_TOKEN (the bearer-token slot — see note in
+// readOAuthAccessToken's comment). If the operator already set EITHER
+// ANTHROPIC_API_KEY (direct API key) OR ANTHROPIC_AUTH_TOKEN (their own
+// bearer token) in their environment, that wins; if .credentials.json
+// is missing or malformed, we log and let --bare fail loudly rather
+// than silently working around it.
+if !envHasKey(baseEnv, "ANTHROPIC_API_KEY") && !envHasKey(baseEnv, "ANTHROPIC_AUTH_TOKEN") {
 	if srcHome, err := os.UserHomeDir(); err == nil && srcHome != "" {
 		credsPath := filepath.Join(srcHome, ".claude", ".credentials.json")
 		if tok, err := readOAuthAccessToken(credsPath); err == nil {
-			baseEnv = append(baseEnv, "ANTHROPIC_API_KEY="+tok)
+			baseEnv = append(baseEnv, "ANTHROPIC_AUTH_TOKEN="+tok)
 		} else {
-			log.Printf("oauth bridge: skipping ANTHROPIC_API_KEY injection: %v", err)
+			log.Printf("oauth bridge: skipping ANTHROPIC_AUTH_TOKEN injection: %v", err)
 		}
 	}
 }
@@ -1112,18 +1116,18 @@ Expected: build clean, all `-short` tests pass.
 go test -tags=claude_cli -run TestExecute_RealCLI_SkillWrittenToDisk ./internal/daemon/backend/claude/ -timeout 5m -v
 ```
 
-Expected: PASS. (Previously failed with `Not logged in`. Now should authenticate via the OAuth-derived `ANTHROPIC_API_KEY`.)
+Expected: PASS. (Previously failed with `Not logged in`. Now should authenticate via the OAuth-derived `ANTHROPIC_AUTH_TOKEN`.)
 
 If still failing with `Not logged in`, check:
 - `~/.claude/.credentials.json` exists and contains `claudeAiOauth.accessToken`
 - The token hasn't expired (`expiresAt` is milliseconds since epoch)
-- Run `claude --bare -p hi` with `ANTHROPIC_API_KEY=<that token>` manually outside the test — if THAT works, the test setup is wrong; if it doesn't, the token is expired and you need to run interactive `claude` once to refresh.
+- Run `claude --bare -p hi` with `ANTHROPIC_AUTH_TOKEN=<that token>` manually outside the test — if THAT works, the test setup is wrong; if it doesn't, the token is expired and you need to run interactive `claude` once to refresh.
 
 ### Step 5.5.9: Commit
 
 ```bash
 git add internal/daemon/backend/claude/claude.go internal/daemon/backend/claude/oauth_bridge_test.go
-git commit -m "feat(daemon): bridge OAuth token to --bare subprocess via ANTHROPIC_API_KEY"
+git commit -m "feat(daemon): bridge OAuth token to --bare subprocess via ANTHROPIC_AUTH_TOKEN"
 ```
 
 ---
