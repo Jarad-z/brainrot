@@ -424,15 +424,17 @@ func copyIfExists(src, dst string) {
 
 // readOAuthAccessToken reads the operator's Claude Code OAuth credentials
 // file (typically ~/.claude/.credentials.json) and returns the current
-// access token. Used by Execute to populate ANTHROPIC_API_KEY in the
+// access token. Used by Execute to populate ANTHROPIC_AUTH_TOKEN in the
 // subprocess env, because --bare mode skips OAuth/keychain reads (see
 // https://code.claude.com/docs/en/headless and the spec at
 // docs/superpowers/specs/2026-05-23-bare-plugin-dir-isolation-design.md).
 //
-// The access token has format "sk-ant-oat01-..." (OAuth Access Token);
-// the Anthropic API accepts it in the same wire slot as a real API key.
-// Token refresh is handled by the operator's foreground Claude Code
-// process — the daemon just reads whatever the latest refresh wrote.
+// The access token has format "sk-ant-oat01-..." (OAuth Access Token).
+// Empirically on CLI 2.1.150, this token is accepted via ANTHROPIC_AUTH_TOKEN
+// (the bearer-token slot) but rejected via ANTHROPIC_API_KEY (which is only
+// for real api03 keys), despite the upstream docs naming API_KEY. Token
+// refresh is handled by the operator's foreground Claude Code process — the
+// daemon just reads whatever the latest refresh wrote.
 func readOAuthAccessToken(path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
