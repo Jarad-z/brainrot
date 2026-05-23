@@ -38,6 +38,17 @@ Codegen:
 
 - sqlc: regenerate DB layer after editing `pkg/db/queries/*.sql` or `migrations/*.sql`. Config: `sqlc.yaml`; output: `pkg/db/generated`.
 
+## After pulling main (or any branch switch)
+
+Run `./scripts/migrate.sh up` **before** restarting `cmd/server`. The server doesn't auto-migrate; new code that references a column added in an unrun migration fails with `column "X" does not exist (SQLSTATE 42703)` at the first DB call. That bubbles out as `400` from `/install-tokens`, `daemon --register`, etc., so the symptom looks like a registration bug rather than a schema-drift bug.
+
+Quick check before debugging anything DB-shaped:
+```bash
+docker exec backend-postgres-1 psql -U brainrot -d brainrot -c "SELECT version, dirty FROM schema_migrations;"
+ls migrations/ | tail -3
+```
+If `version` is lower than the highest `NNNNNN_*.up.sql` in `migrations/`, run `./scripts/migrate.sh up` first.
+
 ## Architecture
 
 Read `docs/ARCHITECTURE.md` for the file-by-file map. The spec at `docs/superpowers/specs/2026-05-13-brainrot-ai-workspace-design.md` is authoritative.
@@ -65,6 +76,6 @@ WebSocket gotcha: never pass `r.Context()` into WS pump goroutines — it's canc
   2. Run the full test suite: `go test -short ./...` (and `go test -tags=integration ./...` if Docker is up and integration-touching code changed). All tests must pass.
   3. Only then `git commit`. Do not commit on red or skip the review step.
 - Commit format: `<type>: <description>` (feat, fix, refactor, docs, test, chore, perf, ci). No Claude attribution footer (disabled globally).
-- Migration files: numbered pairs `NNNNNN_name.up.sql` / `.down.sql` under `migrations/`.
+- Migration files: numbered pairs `NNNNNN_name.up.sql` / `.down.sql` under `migrations/`. When you add one, call it out in the commit message — anyone pulling the branch must run `./scripts/migrate.sh up` before starting the server.
 - New SQL queries go in `pkg/db/queries/*.sql` then regenerate via sqlc — do not hand-edit `pkg/db/generated`.
 - Cross-platform: any new file touching FS/process behavior on the daemon needs both `_unix.go` and `_windows.go` variants.
