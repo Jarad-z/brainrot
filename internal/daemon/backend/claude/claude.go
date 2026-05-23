@@ -81,7 +81,36 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 
 	cmd := exec.CommandContext(ctx, c.BinaryPath, args...)
 	cmd.Dir = workdir
-	cmd.Env = mergeEnv(isolateClaudeEnv(os.Environ(), isolatedHome), task.CustomEnv)
+	baseEnv := isolateClaudeEnv(os.Environ(), isolatedHome)
+	// Bridge OAuth credentials into the subprocess. --bare skips OAuth /
+	// keychain reads (https://code.claude.com/docs/en/headless), so without
+	// this the subprocess errors "Not logged in". We extract the access
+	// token from the OPERATOR's ~/.claude/.credentials.json (not the
+	// isolated HOME's copy — that one may be a stale seed) and inject it.
+	//
+	// IMPORTANT: OAuth-issued tokens (format "sk-ant-oat01-...") must be
+	// passed via ANTHROPIC_AUTH_TOKEN (bearer), NOT ANTHROPIC_API_KEY.
+	// Empirically (claude 2.1.150): the CLI rejects an oat01 token in
+	// ANTHROPIC_API_KEY with "Invalid API key · Fix external API key", but
+	// accepts the same string in ANTHROPIC_AUTH_TOKEN. ANTHROPIC_API_KEY is
+	// reserved for direct API keys (format "sk-ant-api03-...").
+	//
+	// Precedence: if the operator already set ANTHROPIC_API_KEY OR
+	// ANTHROPIC_AUTH_TOKEN in their env, that wins (they're explicitly
+	// telling us how to authenticate). If .credentials.json is missing or
+	// malformed, we log and let --bare fail loudly rather than silently
+	// working around it.
+	if !envHasKey(baseEnv, "ANTHROPIC_API_KEY") && !envHasKey(baseEnv, "ANTHROPIC_AUTH_TOKEN") {
+		if srcHome, err := os.UserHomeDir(); err == nil && srcHome != "" {
+			credsPath := filepath.Join(srcHome, ".claude", ".credentials.json")
+			if tok, err := readOAuthAccessToken(credsPath); err == nil {
+				baseEnv = append(baseEnv, "ANTHROPIC_AUTH_TOKEN="+tok)
+			} else {
+				log.Printf("oauth bridge: skipping ANTHROPIC_AUTH_TOKEN injection: %v", err)
+			}
+		}
+	}
+	cmd.Env = mergeEnv(baseEnv, task.CustomEnv)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -236,6 +265,17 @@ func mergeEnv(base []string, custom map[string]string) []string {
 	return out
 }
 
+// envHasKey reports whether `KEY=...` appears anywhere in env.
+func envHasKey(env []string, key string) bool {
+	prefix := key + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // seedIsolatedHome creates the per-(card, agent) scratch HOME, copies the
 // claude CLI auth files from the daemon operator's real HOME, and writes
 // the agent plugin tree. Returns the path to the plugin root (suitable for
@@ -380,6 +420,36 @@ func copyIfExists(src, dst string) {
 		return
 	}
 	_ = os.WriteFile(dst, in, 0o600)
+}
+
+// readOAuthAccessToken reads the operator's Claude Code OAuth credentials
+// file (typically ~/.claude/.credentials.json) and returns the current
+// access token. Used by Execute to populate ANTHROPIC_API_KEY in the
+// subprocess env, because --bare mode skips OAuth/keychain reads (see
+// https://code.claude.com/docs/en/headless and the spec at
+// docs/superpowers/specs/2026-05-23-bare-plugin-dir-isolation-design.md).
+//
+// The access token has format "sk-ant-oat01-..." (OAuth Access Token);
+// the Anthropic API accepts it in the same wire slot as a real API key.
+// Token refresh is handled by the operator's foreground Claude Code
+// process — the daemon just reads whatever the latest refresh wrote.
+func readOAuthAccessToken(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read credentials %s: %w", path, err)
+	}
+	var creds struct {
+		ClaudeAiOauth struct {
+			AccessToken string `json:"accessToken"`
+		} `json:"claudeAiOauth"`
+	}
+	if err := json.Unmarshal(data, &creds); err != nil {
+		return "", fmt.Errorf("parse credentials %s: %w", path, err)
+	}
+	if creds.ClaudeAiOauth.AccessToken == "" {
+		return "", fmt.Errorf("credentials %s: missing claudeAiOauth.accessToken (operator may be on Bedrock/Vertex or not logged in)", path)
+	}
+	return creds.ClaudeAiOauth.AccessToken, nil
 }
 
 // isolateClaudeEnv strips env vars that point the claude CLI at the daemon
