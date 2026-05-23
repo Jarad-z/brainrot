@@ -68,9 +68,11 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 	// carries the CLI's auth credentials) so the subprocess can still talk to
 	// the Anthropic API.
 	isolatedHome := filepath.Join(workdir, ".claude_home")
-	if err := seedIsolatedHome(isolatedHome, task); err != nil {
+	pluginDir, err := seedIsolatedHome(isolatedHome, task)
+	if err != nil {
 		return err
 	}
+	_ = pluginDir // TODO(task-5): append --plugin-dir <pluginDir> when non-empty
 	cmd.Env = mergeEnv(isolateClaudeEnv(os.Environ(), isolatedHome), task.CustomEnv)
 
 	stdin, err := cmd.StdinPipe()
@@ -226,9 +228,10 @@ func mergeEnv(base []string, custom map[string]string) []string {
 	return out
 }
 
-// seedIsolatedHome creates the per-(card, agent) scratch HOME and copies the
-// claude CLI auth files from the daemon operator's real HOME, so the subprocess
-// inherits login state but nothing else (no plugins, hooks, memory).
+// seedIsolatedHome creates the per-(card, agent) scratch HOME, copies the
+// claude CLI auth files from the daemon operator's real HOME, and writes
+// the agent plugin tree. Returns the path to the plugin root (suitable for
+// --plugin-dir) or "" when the agent has no skills.
 //
 // What we copy:
 //   - $HOME/.claude.json          (CLI state / preferences, NOT the .claude/ dir)
@@ -245,16 +248,16 @@ func mergeEnv(base []string, custom map[string]string) []string {
 // .claude.json and .credentials.json from a previous run is safe — they get
 // overwritten with the operator's current versions, so credential refreshes
 // propagate on the next run.
-func seedIsolatedHome(homeDir string, task backend.Task) error {
+func seedIsolatedHome(homeDir string, task backend.Task) (string, error) {
 	if err := os.MkdirAll(filepath.Join(homeDir, ".claude"), 0o755); err != nil {
-		return err
+		return "", err
 	}
 	srcHome, err := os.UserHomeDir()
 	if err == nil && srcHome != "" {
 		copyIfExists(filepath.Join(srcHome, ".claude.json"), filepath.Join(homeDir, ".claude.json"))
 		copyIfExists(filepath.Join(srcHome, ".claude", ".credentials.json"), filepath.Join(homeDir, ".claude", ".credentials.json"))
 	}
-	return writeAgentSkills(homeDir, task.Skills)
+	return writeAgentPlugin(homeDir, task)
 }
 
 // skillNameRE is duplicated from internal/service/agent.go as defense in
@@ -263,43 +266,104 @@ func seedIsolatedHome(homeDir string, task backend.Task) error {
 // "../etc" could otherwise escape skillsRoot via filepath.Join.
 var skillNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
-// writeAgentSkills materializes the agent's skill bundles under
-// <homeDir>/.claude/skills/<name>/SKILL.md so the isolated Claude CLI picks
-// them up the same way it would picks up user-installed skills.
+// pluginNameRE mirrors validatePluginName in internal/service/agent.go: same
+// alphabet as agent handles, length 1..64. Defense in depth — the service is
+// authoritative, but the daemon must not trust snapshot contents (a tampered
+// PluginName like "../escape" could otherwise reach the plugin manifest dir
+// via filepath.Join).
+var pluginNameRE = regexp.MustCompile(`^[a-zA-Z0-9_\-\p{L}]{1,64}$`)
+
+// derivePluginName returns the plugin name to write into plugin.json. Empty
+// PluginName means "derive from AgentHandle". AgentHandle is itself guarded
+// by the service-layer validator; both are re-validated here as defense in
+// depth before any filesystem write.
+func derivePluginName(task backend.Task) (string, error) {
+	name := task.PluginName
+	if name == "" {
+		name = task.AgentHandle
+	}
+	if !pluginNameRE.MatchString(name) {
+		return "", fmt.Errorf("plugin name %q: invalid (must match %s)", name, pluginNameRE)
+	}
+	return name, nil
+}
+
+// writeAgentPlugin materializes the agent's skill bundles as a Claude Code
+// plugin tree under <homeDir>/.brainrot-plugin/. Returns the absolute path
+// of the plugin root, suitable for passing as --plugin-dir, or "" when the
+// agent has no skills (in which case --plugin-dir must NOT be passed).
+//
+// Layout (per https://code.claude.com/docs/en/plugins):
+//
+//	<homeDir>/.brainrot-plugin/
+//	├── .claude-plugin/
+//	│   └── plugin.json    {"name": "<derived>"}
+//	└── skills/
+//	    └── <skill-name>/
+//	        └── SKILL.md
 //
 // Because per-card-workdir reuses the same isolated HOME across runs for
-// the same (card, agent), we RemoveAll the skills root first — otherwise
-// stale skills from a prior config would linger after a delete.
-func writeAgentSkills(homeDir string, skills []backend.SkillSpec) error {
-	skillsRoot := filepath.Join(homeDir, ".claude", "skills")
-	if err := os.RemoveAll(skillsRoot); err != nil {
-		return err
+// the same (card, agent), we RemoveAll the plugin root first so stale
+// skills from a prior config do not linger. We also clean up the LEGACY
+// auto-discovery location at <homeDir>/.claude/skills/ — older daemon
+// versions wrote there; with --bare on the CLI side it would no longer be
+// loaded anyway, but stale files on disk are still a footgun. The sibling
+// .credentials.json under <homeDir>/.claude/ is preserved.
+func writeAgentPlugin(homeDir string, task backend.Task) (string, error) {
+	pluginRoot := filepath.Join(homeDir, ".brainrot-plugin")
+	if err := os.RemoveAll(pluginRoot); err != nil {
+		return "", err
 	}
-	if len(skills) == 0 {
-		return nil
+	// Defense-in-depth: blow away the legacy skills subtree only (not all of
+	// <homeDir>/.claude/ — that holds .credentials.json).
+	if err := os.RemoveAll(filepath.Join(homeDir, ".claude", "skills")); err != nil {
+		return "", err
 	}
+
+	if len(task.Skills) == 0 {
+		return "", nil
+	}
+
+	pluginName, err := derivePluginName(task)
+	if err != nil {
+		return "", err
+	}
+
+	// Manifest dir + plugin.json.
+	manifestDir := filepath.Join(pluginRoot, ".claude-plugin")
+	if err := os.MkdirAll(manifestDir, 0o755); err != nil {
+		return "", err
+	}
+	manifest := map[string]any{"name": pluginName}
+	manifestBytes, _ := json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(manifestDir, "plugin.json"), manifestBytes, 0o644); err != nil {
+		return "", err
+	}
+
+	// skills/<name>/SKILL.md.
+	skillsRoot := filepath.Join(pluginRoot, "skills")
 	if err := os.MkdirAll(skillsRoot, 0o755); err != nil {
-		return err
+		return "", err
 	}
-	seen := make(map[string]bool, len(skills))
-	for _, s := range skills {
+	seen := make(map[string]bool, len(task.Skills))
+	for _, s := range task.Skills {
 		if !skillNameRE.MatchString(s.Name) {
-			return fmt.Errorf("skill %q: invalid name", s.Name)
+			return "", fmt.Errorf("skill %q: invalid name", s.Name)
 		}
 		lc := strings.ToLower(s.Name)
 		if seen[lc] {
-			return fmt.Errorf("skill name conflict (case-insensitive): %q", s.Name)
+			return "", fmt.Errorf("skill name conflict (case-insensitive): %q", s.Name)
 		}
 		seen[lc] = true
 		dir := filepath.Join(skillsRoot, s.Name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
+			return "", err
 		}
 		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(s.Content), 0o644); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return nil
+	return pluginRoot, nil
 }
 
 func copyIfExists(src, dst string) {
