@@ -132,6 +132,29 @@ func (s *Conversation) ListConversations(ctx context.Context, userID uuid.UUID) 
 	return out, nil
 }
 
+func (s *Conversation) MarkRead(ctx context.Context, userID, convID uuid.UUID, upTo time.Time) error {
+	conv, err := s.q.GetConversation(ctx, convID)
+	if err != nil {
+		return ErrForbidden
+	}
+	if conv.UserLo != userID && conv.UserHi != userID {
+		return ErrForbidden
+	}
+	if upTo.IsZero() {
+		upTo = time.Now()
+	}
+	if err := s.q.UpsertReadState(ctx, dbgen.UpsertReadStateParams{
+		ConversationID: convID, UserID: userID, LastReadAt: upTo,
+	}); err != nil {
+		return err
+	}
+	s.bus.Publish(events.Event{
+		Type: events.ConversationRead, Scope: realtime.ScopeUser, ID: userID,
+		Payload: map[string]any{"conversation_id": convID, "last_read_at": upTo},
+	})
+	return nil
+}
+
 func (s *Conversation) GetMessages(ctx context.Context, userID, convID uuid.UUID, before time.Time, limit int) ([]DirectMessage, error) {
 	conv, err := s.q.GetConversation(ctx, convID)
 	if err != nil {
