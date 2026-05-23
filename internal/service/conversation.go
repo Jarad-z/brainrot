@@ -92,3 +92,77 @@ func (s *Conversation) Send(ctx context.Context, senderID, peerID uuid.UUID, bod
 	s.bus.Publish(events.Event{Type: events.DirectMessageSent, Scope: realtime.ScopeUser, ID: senderID, Payload: payload})
 	return dm, nil
 }
+
+type ConvSummary struct {
+	ID                 uuid.UUID   `json:"id"`
+	Peer               UserSummary `json:"peer"`
+	LastMessagePreview *string     `json:"last_message_preview,omitempty"`
+	LastMessageAt      *time.Time  `json:"last_message_at,omitempty"`
+	UnreadCount        int64       `json:"unread_count"`
+}
+
+func (s *Conversation) ListConversations(ctx context.Context, userID uuid.UUID) ([]ConvSummary, error) {
+	rows, err := s.q.ListConversationsForUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ConvSummary, 0, len(rows))
+	for _, r := range rows {
+		var ap *string
+		if r.PeerAvatarUrl.Valid {
+			v := r.PeerAvatarUrl.String
+			ap = &v
+		}
+		var preview *string
+		if r.LastMessagePreview != "" {
+			v := r.LastMessagePreview
+			preview = &v
+		}
+		out = append(out, ConvSummary{
+			ID: r.ID,
+			Peer: UserSummary{
+				ID: r.PeerID, Name: r.PeerName, Email: r.PeerEmail, AvatarURL: ap,
+				RelationshipStatus: RelAccepted,
+			},
+			LastMessagePreview: preview,
+			LastMessageAt:      r.LastMessageAt,
+			UnreadCount:        r.UnreadCount,
+		})
+	}
+	return out, nil
+}
+
+func (s *Conversation) GetMessages(ctx context.Context, userID, convID uuid.UUID, before time.Time, limit int) ([]DirectMessage, error) {
+	conv, err := s.q.GetConversation(ctx, convID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrForbidden
+		}
+		return nil, err
+	}
+	if conv.UserLo != userID && conv.UserHi != userID {
+		return nil, ErrForbidden
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var beforeArg *time.Time
+	if !before.IsZero() {
+		bv := before
+		beforeArg = &bv
+	}
+	rows, err := s.q.GetMessagesBefore(ctx, dbgen.GetMessagesBeforeParams{
+		ConversationID: convID, Before: beforeArg, Lim: int32(limit),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DirectMessage, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, DirectMessage{
+			ID: r.ID, ConversationID: r.ConversationID, SenderID: r.SenderID,
+			Body: r.Body, CreatedAt: r.CreatedAt,
+		})
+	}
+	return out, nil
+}
