@@ -125,3 +125,44 @@ func TestFriend_DeclineRequest_RemovesRow(t *testing.T) {
 		t.Fatalf("expected 0 pending, got %d", len(reqs))
 	}
 }
+
+func TestFriend_RemoveFriend_KeepsConversation(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	fr := service.NewFriend(pool, q, events.NewBus())
+	a := testdb.MakeUser(t, ctx, pool, "a@x.com", "A")
+	b := testdb.MakeUser(t, ctx, pool, "b@x.com", "B")
+	_ = fr.SendRequest(ctx, a, b)
+	_ = fr.AcceptRequest(ctx, b, a)
+	if err := fr.RemoveFriend(ctx, a, b); err != nil {
+		t.Fatal(err)
+	}
+	friends, _ := fr.ListFriends(ctx, a)
+	if len(friends) != 0 {
+		t.Fatalf("expected 0 friends, got %d", len(friends))
+	}
+	// Conversation row should still exist
+	var count int
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM conversation`).Scan(&count)
+	if count != 1 {
+		t.Fatalf("conversation should persist, got count=%d", count)
+	}
+}
+
+func TestFriend_Unblock_RestoresNone(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	fr := service.NewFriend(pool, q, events.NewBus())
+	a := testdb.MakeUser(t, ctx, pool, "a@x.com", "A")
+	b := testdb.MakeUser(t, ctx, pool, "b@x.com", "B")
+	_ = fr.Block(ctx, a, b)
+	if err := fr.Unblock(ctx, a, b); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := fr.SearchUserByEmail(ctx, a, "b@x.com")
+	if got.RelationshipStatus != service.RelNone {
+		t.Fatalf("expected none, got %q", got.RelationshipStatus)
+	}
+}

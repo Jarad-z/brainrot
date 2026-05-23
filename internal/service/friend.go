@@ -250,3 +250,58 @@ func (s *Friend) ListFriends(ctx context.Context, userID uuid.UUID) ([]UserSumma
 	}
 	return out, nil
 }
+
+func (s *Friend) RemoveFriend(ctx context.Context, userID, otherID uuid.UUID) error {
+	rel, err := s.q.GetRelationship(ctx, dbgen.GetRelationshipParams{Column1: userID, Column2: otherID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFriends
+		}
+		return err
+	}
+	if rel.Status != "accepted" {
+		return ErrNotFriends
+	}
+	if err := s.q.DeleteRelationship(ctx, dbgen.DeleteRelationshipParams{Column1: userID, Column2: otherID}); err != nil {
+		return err
+	}
+	s.bus.Publish(events.Event{
+		Type: events.FriendRemoved, Scope: realtime.ScopeUser, ID: otherID,
+		Payload: map[string]any{"by_user_id": userID},
+	})
+	return nil
+}
+
+func (s *Friend) Unblock(ctx context.Context, userID, otherID uuid.UUID) error {
+	rel, err := s.q.GetRelationship(ctx, dbgen.GetRelationshipParams{Column1: userID, Column2: otherID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if rel.Status != "blocked" || rel.ActorID != userID {
+		return nil
+	}
+	return s.q.DeleteRelationship(ctx, dbgen.DeleteRelationshipParams{Column1: userID, Column2: otherID})
+}
+
+func (s *Friend) ListBlocked(ctx context.Context, userID uuid.UUID) ([]UserSummary, error) {
+	rows, err := s.q.ListBlockedByMe(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]UserSummary, 0, len(rows))
+	for _, r := range rows {
+		var ap *string
+		if r.AvatarUrl.Valid {
+			v := r.AvatarUrl.String
+			ap = &v
+		}
+		out = append(out, UserSummary{
+			ID: r.OtherID, Name: r.Name, Email: r.Email, AvatarURL: ap,
+			RelationshipStatus: RelBlockedByMe,
+		})
+	}
+	return out, nil
+}
