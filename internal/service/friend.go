@@ -88,12 +88,24 @@ func (s *Friend) SearchUserByEmail(ctx context.Context, caller uuid.UUID, email 
 	}, nil
 }
 
-// Block stub — full transactional implementation in Task 11.
 func (s *Friend) Block(ctx context.Context, userID, otherID uuid.UUID) error {
 	if userID == otherID {
 		return ErrSelfTarget
 	}
-	return s.q.UpsertBlockRelationship(ctx, dbgen.UpsertBlockRelationshipParams{Column1: userID, Column2: otherID})
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	qtx := s.q.WithTx(tx)
+	if err := qtx.UpsertBlockRelationship(ctx, dbgen.UpsertBlockRelationshipParams{Column1: userID, Column2: otherID}); err != nil {
+		return err
+	}
+	if err := qtx.DeleteInvitationsBetweenUsers(ctx, dbgen.DeleteInvitationsBetweenUsersParams{InviteeUserID: userID, InviterUserID: otherID}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+	// Note: no events emitted for either side — block is silent (per spec).
 }
 
 // relationshipStatusFor returns the caller-relative status string for the row.

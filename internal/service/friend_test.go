@@ -6,6 +6,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/zhangtema/brainrot/internal/events"
 	"github.com/zhangtema/brainrot/internal/service"
 	"github.com/zhangtema/brainrot/internal/testdb"
@@ -164,5 +165,27 @@ func TestFriend_Unblock_RestoresNone(t *testing.T) {
 	got, _ := fr.SearchUserByEmail(ctx, a, "b@x.com")
 	if got.RelationshipStatus != service.RelNone {
 		t.Fatalf("expected none, got %q", got.RelationshipStatus)
+	}
+}
+
+func TestFriend_Block_DeletesInterUserInvitations(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	fr := service.NewFriend(pool, q, events.NewBus())
+	a := testdb.MakeUser(t, ctx, pool, "a@x.com", "A")
+	b := testdb.MakeUser(t, ctx, pool, "b@x.com", "B")
+	// Create a workspace owned by A; insert an invitation A→B and another B→A.
+	var wsID uuid.UUID
+	_ = pool.QueryRow(ctx, `INSERT INTO workspace (name, slug, owner_id) VALUES ('w','w-`+a.String()[:8]+`',$1) RETURNING id`, a).Scan(&wsID)
+	_ = pool.QueryRow(ctx, `INSERT INTO workspace_invitation (workspace_id, invitee_user_id, inviter_user_id, role) VALUES ($1,$2,$3,'editor') RETURNING id`, wsID, b, a).Scan(new(uuid.UUID))
+	// Now A blocks B.
+	if err := fr.Block(ctx, a, b); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM workspace_invitation WHERE (invitee_user_id=$1 AND inviter_user_id=$2) OR (invitee_user_id=$2 AND inviter_user_id=$1)`, a, b).Scan(&n)
+	if n != 0 {
+		t.Fatalf("expected 0 invitations between blocked pair, got %d", n)
 	}
 }
