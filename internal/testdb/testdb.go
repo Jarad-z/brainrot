@@ -12,6 +12,7 @@ import (
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -77,4 +78,17 @@ func findMigrationsDir(t *testing.T) string {
 		}
 		wd = parent
 	}
+}
+
+// MakeUser inserts a minimal app_user and returns its id. The password_hash
+// is a fixed placeholder; do not use this in tests that exercise auth flows.
+func MakeUser(t *testing.T, ctx context.Context, pool *pgxpool.Pool, email, name string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	err := pool.QueryRow(ctx,
+		`INSERT INTO app_user (email, name, password_hash) VALUES ($1, $2, 'x') RETURNING id`,
+		email, name,
+	).Scan(&id)
+	require.NoError(t, err)
+	return id
 }

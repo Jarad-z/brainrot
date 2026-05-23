@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"errors"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zhangtema/brainrot/internal/events"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
@@ -43,6 +45,54 @@ type Friend struct {
 
 func NewFriend(pool *pgxpool.Pool, q *dbgen.Queries, bus *events.Bus) *Friend {
 	return &Friend{pool: pool, q: q, bus: bus}
+}
+
+func (s *Friend) SearchUserByEmail(ctx context.Context, caller uuid.UUID, email string) (UserSummary, error) {
+	u, err := s.q.GetUserByEmail(ctx, email)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return UserSummary{}, ErrUserNotFound
+		}
+		return UserSummary{}, err
+	}
+	if u.ID == caller {
+		// caller searching for self — return with RelNone
+		var ap *string
+		if u.AvatarUrl.Valid {
+			v := u.AvatarUrl.String
+			ap = &v
+		}
+		return UserSummary{ID: u.ID, Name: u.Name, Email: u.Email, AvatarURL: ap, RelationshipStatus: RelNone}, nil
+	}
+	row, err := s.q.GetRelationship(ctx, dbgen.GetRelationshipParams{Column1: caller, Column2: u.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return UserSummary{}, err
+	}
+	var relRow *dbgen.UserRelationship
+	if err == nil {
+		relRow = &row
+	}
+	// Leakage prevention: if peer has blocked me, pretend the user doesn't exist.
+	if relRow != nil && relRow.Status == "blocked" && relRow.ActorID == u.ID {
+		return UserSummary{}, ErrUserNotFound
+	}
+	var ap *string
+	if u.AvatarUrl.Valid {
+		v := u.AvatarUrl.String
+		ap = &v
+	}
+	return UserSummary{
+		ID: u.ID, Name: u.Name, Email: u.Email, AvatarURL: ap,
+		RelationshipStatus: relationshipStatusFor(relRow, caller),
+	}, nil
+}
+
+// Block stub — full transactional implementation in Task 11.
+func (s *Friend) Block(ctx context.Context, userID, otherID uuid.UUID) error {
+	if userID == otherID {
+		return ErrSelfTarget
+	}
+	return s.q.UpsertBlockRelationship(ctx, dbgen.UpsertBlockRelationshipParams{Column1: userID, Column2: otherID})
 }
 
 // relationshipStatusFor returns the caller-relative status string for the row.
