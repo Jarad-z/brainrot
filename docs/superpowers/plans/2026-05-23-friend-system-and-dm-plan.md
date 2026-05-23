@@ -600,24 +600,16 @@ func relationshipStatusFor(row *dbgen.UserRelationship, caller uuid.UUID) string
 	return RelNone
 }
 
-// helper: avatar_url is pgtype.Text in generated code
-func avatarPtr(t any) *string {
-	// Implementation note: pgtype.Text has .Valid + .String fields.
-	// Use type assertion in the caller; this helper is here so all
-	// pgtype.Text → *string conversions stay consistent.
-	if t == nil {
-		return nil
-	}
-	type validString interface {
-		IsValid() bool
-		StringValue() string
-	}
-	_ = validString(nil) // hint
-	return nil
-}
 ```
 
-Note: `avatarPtr` is a placeholder you'll replace per-call with the actual pgtype dereferencing. The intent is to remind the reader that every call site converting `pgtype.Text → *string` uses the same shape: `if t.Valid { s := t.String; return &s }; return nil`. **Inline the conversion at each call site** rather than abstracting.
+**Note for downstream call sites:** `app_user.avatar_url` is `pgtype.Text` in generated code. Convert to `*string` inline at every call site with this exact pattern (don't abstract into a helper):
+```go
+var ap *string
+if u.AvatarUrl.Valid {
+    v := u.AvatarUrl.String
+    ap = &v
+}
+```
 
 - [ ] **Step 2: Build**
 
