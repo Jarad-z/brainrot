@@ -53,6 +53,7 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 		CustomArgs:   t.AgentSnapshot.CustomArgs,
 		MCPConfig:    t.AgentSnapshot.MCPConfig,
 		Skills:       toBackendSkills(t.AgentSnapshot.Skills),
+		PluginName:   t.AgentSnapshot.PluginName,
 		SessionID:    t.SessionID,
 		TriggerText:  t.TriggerText,
 		History:      toBackendHistory(t.History),

@@ -130,3 +130,22 @@ func TestValidateHandle_Cases(t *testing.T) {
 	require.Error(t, validateHandle("with space"))
 	require.Error(t, validateHandle("a@b"))
 }
+
+func TestValidatePluginName(t *testing.T) {
+	// Empty string = "use handle as plugin name" — valid.
+	require.NoError(t, validatePluginName(""))
+
+	// Same allowed alphabet as handle: Unicode letters, digits, _, -.
+	require.NoError(t, validatePluginName("reviewer"))
+	require.NoError(t, validatePluginName("script_v1"))
+	require.NoError(t, validatePluginName("my-agent"))
+	require.NoError(t, validatePluginName("脚本"))
+
+	// Rejections.
+	require.Error(t, validatePluginName(strings.Repeat("a", 65)),
+		"max length is 64")
+	require.Error(t, validatePluginName("with space"))
+	require.Error(t, validatePluginName("a@b"))
+	require.Error(t, validatePluginName("../etc"),
+		"path-traversal segments must be rejected even though . is normally allowed nowhere")
+}

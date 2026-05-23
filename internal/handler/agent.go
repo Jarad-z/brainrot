@@ -25,6 +25,7 @@ type createAgentReq struct {
 	CustomArgs   []string          `json:"custom_args"`
 	MCPConfig    map[string]any    `json:"mcp_config"`
 	Skills       []skillReq        `json:"skills"`
+	PluginName   string            `json:"plugin_name"`
 }
 
 type skillReq struct {
@@ -111,6 +112,7 @@ func (h *AgentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		CustomArgs:   req.CustomArgs,
 		MCPConfig:    req.MCPConfig,
 		Skills:       toServiceSkills(req.Skills),
+		PluginName:   req.PluginName,
 	})
 	if err != nil {
 		code := http.StatusBadRequest
@@ -133,6 +135,7 @@ type patchAgentReq struct {
 	CustomArgs   *[]string          `json:"custom_args"`
 	MCPConfig    *map[string]any    `json:"mcp_config"`
 	Skills       *[]skillReq        `json:"skills"`
+	PluginName   *string            `json:"plugin_name"`
 }
 
 func (h *AgentHandler) Get(w http.ResponseWriter, r *http.Request) {
@@ -192,6 +195,7 @@ func (h *AgentHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		CustomArgs:   curArgs,
 		MCPConfig:    curMCP,
 		Skills:       toServiceSkills(curSkillsRaw),
+		PluginName:   derefOr(req.PluginName, cur.PluginName.String),
 	}
 	if req.CustomEnv != nil {
 		in.CustomEnv = *req.CustomEnv

@@ -84,6 +84,7 @@ func marshalAgentSnapshot(a dbgen.Agent) ([]byte, error) {
 		Name:         a.Name,
 		Model:        a.Model.String,
 		Instructions: a.Instructions,
+		PluginName:   a.PluginName.String,
 	}
 	if len(a.CustomEnv) > 0 {
 		_ = json.Unmarshal(a.CustomEnv, &snap.CustomEnv)
@@ -127,6 +128,7 @@ type AgentInput struct {
 	CustomArgs   []string
 	MCPConfig    map[string]any
 	Skills       []SkillInput
+	PluginName   string
 }
 
 type Agent struct {
@@ -180,6 +182,9 @@ func (a *Agent) Create(ctx context.Context, caller uuid.UUID, in AgentInput) (db
 	if err := validateSkills(in.Skills); err != nil {
 		return dbgen.Agent{}, err
 	}
+	if err := validatePluginName(in.PluginName); err != nil {
+		return dbgen.Agent{}, err
+	}
 	if in.CustomEnv == nil {
 		in.CustomEnv = map[string]string{}
 	}
@@ -219,6 +224,7 @@ func (a *Agent) Create(ctx context.Context, caller uuid.UUID, in AgentInput) (db
 		CustomArgs:   argsJSON,
 		McpConfig:    mcpJSON,
 		Skills:       skillsJSON,
+		PluginName:   textOrNull(in.PluginName),
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -267,6 +273,9 @@ func (a *Agent) Update(ctx context.Context, caller, agentID uuid.UUID, in AgentI
 	if err := validateSkills(in.Skills); err != nil {
 		return dbgen.Agent{}, err
 	}
+	if err := validatePluginName(in.PluginName); err != nil {
+		return dbgen.Agent{}, err
+	}
 	if in.CustomEnv == nil {
 		in.CustomEnv = map[string]string{}
 	}
@@ -303,6 +312,7 @@ func (a *Agent) Update(ctx context.Context, caller, agentID uuid.UUID, in AgentI
 		CustomArgs:   argsJSON,
 		McpConfig:    mcpJSON,
 		Skills:       skillsJSON,
+		PluginName:   textOrNull(in.PluginName),
 	})
 }
 

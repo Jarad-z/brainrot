@@ -24,6 +24,7 @@ type AgentSnapshot struct {
 	CustomArgs   []string          `json:"custom_args"`
 	MCPConfig    map[string]any    `json:"mcp_config"`
 	Skills       []SkillSpec       `json:"skills,omitempty"`
+	PluginName   string            `json:"plugin_name,omitempty"`
 }
 
 // SkillSpec is a single agent-scoped skill bundle. The daemon materializes

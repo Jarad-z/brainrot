@@ -46,6 +46,7 @@ func TestAgentSnapshot_RoundtripsTypedFields(t *testing.T) {
 		Skills: []service.SkillInput{
 			{Name: "ship", Description: "ship PRs", Content: "# ship\nbody"},
 		},
+		PluginName: "writer-plugin",
 	})
 	require.NoError(t, err)
 
@@ -76,4 +77,6 @@ func TestAgentSnapshot_RoundtripsTypedFields(t *testing.T) {
 	require.Len(t, snap.Skills, 1)
 	require.Equal(t, "ship", snap.Skills[0].Name)
 	require.Equal(t, "# ship\nbody", snap.Skills[0].Content)
+	require.Equal(t, "writer-plugin", snap.PluginName,
+		"PluginName must round-trip through the JSONB snapshot column")
 }

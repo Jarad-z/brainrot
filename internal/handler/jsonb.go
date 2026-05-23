@@ -26,6 +26,7 @@ type AgentView struct {
 	Name         string      `json:"name"`
 	AvatarURL    pgtype.Text `json:"avatar_url"`
 	Description  string      `json:"description"`
+	PluginName   string      `json:"plugin_name,omitempty"`
 	Instructions string      `json:"instructions"`
 	// InstructionsBytes is len(Instructions), exposed so clients can render a
 	// soft warning banner when the value approaches the hard limit without
@@ -57,6 +58,7 @@ func toAgentView(a dbgen.Agent) AgentView {
 		Name:              a.Name,
 		AvatarURL:         a.AvatarUrl,
 		Description:       a.Description,
+		PluginName:        a.PluginName.String,
 		Instructions:      a.Instructions,
 		InstructionsBytes: len(a.Instructions),
 		BackendType:       a.BackendType,

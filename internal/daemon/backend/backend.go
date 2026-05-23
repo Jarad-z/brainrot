@@ -18,6 +18,7 @@ type Task struct {
 	CustomArgs   []string
 	MCPConfig    map[string]any
 	Skills       []SkillSpec
+	PluginName   string
 	SessionID    string
 	TriggerText  string
 	History      []HistoryMessage
