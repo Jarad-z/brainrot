@@ -27,3 +27,18 @@ const (
 	RuntimeOnline     = "runtime.online"
 	RuntimeOffline    = "runtime.offline"
 )
+
+const (
+	FriendRequestSent     = "friend.request.sent"
+	FriendRequestAccepted = "friend.request.accepted"
+	FriendRequestDeclined = "friend.request.declined"
+	FriendRemoved         = "friend.removed"
+
+	WorkspaceInvitationCreated  = "workspace.invitation.created"
+	WorkspaceInvitationAccepted = "workspace.invitation.accepted"
+	WorkspaceInvitationDeclined = "workspace.invitation.declined"
+	WorkspaceInvitationRevoked  = "workspace.invitation.revoked"
+
+	DirectMessageSent = "dm.sent"
+	ConversationRead  = "dm.read"
+)

@@ -15,4 +15,5 @@ const (
 	ScopeWorkspace = "workspace"
 	ScopeProject   = "project"
 	ScopeTask      = "task"
+	ScopeUser      = "user"
 )
