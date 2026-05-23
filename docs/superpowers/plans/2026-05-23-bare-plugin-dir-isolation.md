@@ -909,6 +909,225 @@ git commit -m "feat(daemon): launch claude with --bare and --plugin-dir"
 
 ---
 
+## Task 5.5: Bridge OAuth token to subprocess via ANTHROPIC_API_KEY
+
+**Discovered during Task 6 verification.** `--bare` skips OAuth/keychain reads — copying `.credentials.json` into the isolated HOME is ignored. Empirically: the OAuth `accessToken` (format `sk-ant-oat01-…`) IS accepted by the API when passed as `ANTHROPIC_API_KEY`. Spec section "OAuth credential bridging for --bare" covers the design and failure modes.
+
+**Files:**
+- Modify: `internal/daemon/backend/claude/claude.go`
+- Test: `internal/daemon/backend/claude/oauth_bridge_test.go` (NEW)
+
+### Step 5.5.1: Write failing unit tests for the OAuth extractor
+
+Create `internal/daemon/backend/claude/oauth_bridge_test.go`:
+
+```go
+package claude
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestReadOAuthAccessToken_HappyPath(t *testing.T) {
+	dir := t.TempDir()
+	credsPath := filepath.Join(dir, ".credentials.json")
+	require.NoError(t, os.WriteFile(credsPath, []byte(
+		`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-ABCDEF","refreshToken":"sk-ant-ort01-XYZ","expiresAt":9999999999999}}`,
+	), 0o600))
+
+	tok, err := readOAuthAccessToken(credsPath)
+	require.NoError(t, err)
+	require.Equal(t, "sk-ant-oat01-ABCDEF", tok)
+}
+
+func TestReadOAuthAccessToken_MissingFile(t *testing.T) {
+	_, err := readOAuthAccessToken(filepath.Join(t.TempDir(), "does-not-exist.json"))
+	require.Error(t, err,
+		"missing credentials file should error so caller can decide to skip injection")
+}
+
+func TestReadOAuthAccessToken_MalformedJSON(t *testing.T) {
+	dir := t.TempDir()
+	credsPath := filepath.Join(dir, ".credentials.json")
+	require.NoError(t, os.WriteFile(credsPath, []byte(`not json`), 0o600))
+
+	_, err := readOAuthAccessToken(credsPath)
+	require.Error(t, err)
+}
+
+func TestReadOAuthAccessToken_MissingOAuthSection(t *testing.T) {
+	dir := t.TempDir()
+	credsPath := filepath.Join(dir, ".credentials.json")
+	// Valid JSON but no claudeAiOauth key — operator may be on Bedrock/Vertex.
+	require.NoError(t, os.WriteFile(credsPath, []byte(`{"someOther":"thing"}`), 0o600))
+
+	_, err := readOAuthAccessToken(credsPath)
+	require.Error(t, err)
+}
+
+func TestReadOAuthAccessToken_EmptyAccessToken(t *testing.T) {
+	dir := t.TempDir()
+	credsPath := filepath.Join(dir, ".credentials.json")
+	require.NoError(t, os.WriteFile(credsPath, []byte(
+		`{"claudeAiOauth":{"accessToken":"","refreshToken":"x"}}`,
+	), 0o600))
+
+	_, err := readOAuthAccessToken(credsPath)
+	require.Error(t, err, "empty accessToken must be treated as missing")
+}
+```
+
+### Step 5.5.2: Run, verify they fail
+
+```bash
+go test -short -run TestReadOAuthAccessToken ./internal/daemon/backend/claude/
+```
+
+Expected: FAIL with `undefined: readOAuthAccessToken`.
+
+### Step 5.5.3: Implement `readOAuthAccessToken`
+
+In `internal/daemon/backend/claude/claude.go`, add a new function (near `copyIfExists` is fine — they're in the same conceptual area):
+
+```go
+// readOAuthAccessToken reads the operator's Claude Code OAuth credentials
+// file (typically ~/.claude/.credentials.json) and returns the current
+// access token. Used by Execute to populate ANTHROPIC_API_KEY in the
+// subprocess env, because --bare mode skips OAuth/keychain reads (see
+// https://code.claude.com/docs/en/headless and the spec at
+// docs/superpowers/specs/2026-05-23-bare-plugin-dir-isolation-design.md).
+//
+// The access token has format "sk-ant-oat01-..." (OAuth Access Token);
+// the Anthropic API accepts it in the same wire slot as a real API key.
+// Token refresh is handled by the operator's foreground Claude Code
+// process — the daemon just reads whatever the latest refresh wrote.
+func readOAuthAccessToken(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read credentials %s: %w", path, err)
+	}
+	var creds struct {
+		ClaudeAiOauth struct {
+			AccessToken string `json:"accessToken"`
+		} `json:"claudeAiOauth"`
+	}
+	if err := json.Unmarshal(data, &creds); err != nil {
+		return "", fmt.Errorf("parse credentials %s: %w", path, err)
+	}
+	if creds.ClaudeAiOauth.AccessToken == "" {
+		return "", fmt.Errorf("credentials %s: missing claudeAiOauth.accessToken (operator may be on Bedrock/Vertex or not logged in)", path)
+	}
+	return creds.ClaudeAiOauth.AccessToken, nil
+}
+```
+
+### Step 5.5.4: Verify tests pass
+
+```bash
+go test -short -run TestReadOAuthAccessToken ./internal/daemon/backend/claude/
+```
+
+Expected: all 5 PASS.
+
+### Step 5.5.5: Wire OAuth token into subprocess env
+
+In `internal/daemon/backend/claude/claude.go`, locate the line in `Execute`:
+
+```go
+cmd.Env = mergeEnv(isolateClaudeEnv(os.Environ(), isolatedHome), task.CustomEnv)
+```
+
+Replace with:
+
+```go
+baseEnv := isolateClaudeEnv(os.Environ(), isolatedHome)
+// Bridge OAuth credentials into the subprocess. --bare skips OAuth /
+// keychain reads (https://code.claude.com/docs/en/headless), so without
+// this the subprocess errors "Not logged in". We extract the access
+// token from the OPERATOR's ~/.claude/.credentials.json (not the
+// isolated HOME's copy — that one may be a stale seed) and inject it as
+// ANTHROPIC_API_KEY. If the operator already set ANTHROPIC_API_KEY in
+// their environment, that wins (their direct API key beats our derived
+// OAuth token); if .credentials.json is missing or malformed, we log
+// and let --bare fail loudly rather than silently working around it.
+if !envHasKey(baseEnv, "ANTHROPIC_API_KEY") {
+	if srcHome, err := os.UserHomeDir(); err == nil && srcHome != "" {
+		credsPath := filepath.Join(srcHome, ".claude", ".credentials.json")
+		if tok, err := readOAuthAccessToken(credsPath); err == nil {
+			baseEnv = append(baseEnv, "ANTHROPIC_API_KEY="+tok)
+		} else {
+			log.Printf("oauth bridge: skipping ANTHROPIC_API_KEY injection: %v", err)
+		}
+	}
+}
+cmd.Env = mergeEnv(baseEnv, task.CustomEnv)
+```
+
+And add a helper near `mergeEnv`:
+
+```go
+// envHasKey reports whether `KEY=...` appears anywhere in env.
+func envHasKey(env []string, key string) bool {
+	prefix := key + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			return true
+		}
+	}
+	return false
+}
+```
+
+### Step 5.5.6: Add a unit test for the precedence rule
+
+Append to `oauth_bridge_test.go`:
+
+```go
+func TestEnvHasKey(t *testing.T) {
+	env := []string{"FOO=1", "BAR=2", "ANTHROPIC_API_KEY=existing"}
+	require.True(t, envHasKey(env, "ANTHROPIC_API_KEY"))
+	require.True(t, envHasKey(env, "FOO"))
+	require.False(t, envHasKey(env, "BAZ"))
+	require.False(t, envHasKey(env, "ANTHROPIC_API_KE"),
+		"prefix match must be on full KEY= boundary, not substring")
+}
+```
+
+### Step 5.5.7: Build + tests
+
+```bash
+go build ./...
+go test -short ./...
+```
+
+Expected: build clean, all `-short` tests pass.
+
+### Step 5.5.8: Manually verify with real CLI
+
+```bash
+go test -tags=claude_cli -run TestExecute_RealCLI_SkillWrittenToDisk ./internal/daemon/backend/claude/ -timeout 5m -v
+```
+
+Expected: PASS. (Previously failed with `Not logged in`. Now should authenticate via the OAuth-derived `ANTHROPIC_API_KEY`.)
+
+If still failing with `Not logged in`, check:
+- `~/.claude/.credentials.json` exists and contains `claudeAiOauth.accessToken`
+- The token hasn't expired (`expiresAt` is milliseconds since epoch)
+- Run `claude --bare -p hi` with `ANTHROPIC_API_KEY=<that token>` manually outside the test — if THAT works, the test setup is wrong; if it doesn't, the token is expired and you need to run interactive `claude` once to refresh.
+
+### Step 5.5.9: Commit
+
+```bash
+git add internal/daemon/backend/claude/claude.go internal/daemon/backend/claude/oauth_bridge_test.go
+git commit -m "feat(daemon): bridge OAuth token to --bare subprocess via ANTHROPIC_API_KEY"
+```
+
+---
+
 ## Task 6: Update the real-CLI smoke tests for the new layout
 
 **Files:**
