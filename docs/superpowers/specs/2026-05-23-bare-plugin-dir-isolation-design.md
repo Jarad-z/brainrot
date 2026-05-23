@@ -98,9 +98,11 @@ So **any current handle is a legal Claude plugin name for runtime purposes**. Ma
 One new column:
 
 ```sql
--- migrations/000008_agent_plugin_name.up.sql
-ALTER TABLE agents ADD COLUMN plugin_name TEXT;
+-- migrations/000009_agent_plugin_name.up.sql
+ALTER TABLE agent ADD COLUMN plugin_name TEXT;
 ```
+
+Note: existing migrations go up to `000008_runtime_user_id`, so the next free number is `000009`. The table is named `agent` (singular), not `agents`.
 
 `plugin_name` is **nullable**. NULL = "use handle as plugin name". This avoids back-filling and keeps existing agents working unchanged.
 
