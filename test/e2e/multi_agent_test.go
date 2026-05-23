@@ -15,6 +15,13 @@ import (
 // can each independently claim, execute, and complete a run on their respective
 // cards.
 //
+// NOTE — per-(workspace, user) runtime uniqueness:
+// agent_runtime has a unique partial index on (workspace_id, user_id) where
+// revoked=false. Each member runs exactly one daemon per workspace; agents
+// belong to whichever user owns the runtime they were published on. To
+// exercise two independent runtimes in the same workspace, this test invites
+// a second member (editor) and has each member register their own daemon.
+//
 // NOTE — card-level uniqueness constraint:
 // The DB has a partial unique index on agent_task_queue(task_card_id) WHERE
 // status IN ('pending','claimed','running','awaiting_approval'). This means only
@@ -28,15 +35,19 @@ func TestE2E_MultiAgentMention(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	owner, err := h.Auth.Register(ctx, "ma@e2e.test", "O", "pwpw1234")
+	owner, err := h.Auth.Register(ctx, "ma-o@e2e.test", "O", "pwpw1234")
+	require.NoError(t, err)
+	editor, err := h.Auth.Register(ctx, "ma-e@e2e.test", "E", "pwpw1234")
 	require.NoError(t, err)
 	w, err := h.Workspace.Create(ctx, owner.ID, "WS", "ws-ma")
 	require.NoError(t, err)
+	require.NoError(t, h.Workspace.AddMember(ctx, w.ID, owner.ID, editor.ID, service.RoleEditor))
 
-	// Two install tokens → two daemons → two runtimes.
+	// Two install tokens — one per member → two daemons → two runtimes
+	// (one per user, both in the same workspace).
 	tok1, _, err := h.Runtime.IssueInstallToken(ctx, w.ID, owner.ID, time.Hour)
 	require.NoError(t, err)
-	tok2, _, err := h.Runtime.IssueInstallToken(ctx, w.ID, owner.ID, time.Hour)
+	tok2, _, err := h.Runtime.IssueInstallToken(ctx, w.ID, editor.ID, time.Hour)
 	require.NoError(t, err)
 	h.StartDaemon(ctx, "d1", scriptReplyOnce("alpha-reply"), tok1)
 	h.StartDaemon(ctx, "d2", scriptReplyOnce("beta-reply"), tok2)
@@ -56,13 +67,22 @@ func TestE2E_MultiAgentMention(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rts, 2)
 
-	// Two agents — one per runtime.
+	// Map runtimes to the user that owns each so we can publish each agent on
+	// the correct (caller, runtime) pair — the new self-only RBAC requires
+	// caller == runtime.user_id.
+	var ownerRuntime, editorRuntime = rts[0], rts[1]
+	if ownerRuntime.UserID != owner.ID {
+		ownerRuntime, editorRuntime = rts[1], rts[0]
+	}
+
+	// Two agents — one per (user, runtime). owner publishes alpha on their own
+	// machine, editor publishes beta on theirs.
 	agA, err := h.Agent.Create(ctx, owner.ID, service.AgentInput{
-		WorkspaceID: w.ID, RuntimeID: rts[0].ID, Handle: "alpha", Name: "A",
+		WorkspaceID: w.ID, RuntimeID: ownerRuntime.ID, Handle: "alpha", Name: "A",
 	})
 	require.NoError(t, err)
-	agB, err := h.Agent.Create(ctx, owner.ID, service.AgentInput{
-		WorkspaceID: w.ID, RuntimeID: rts[1].ID, Handle: "beta", Name: "B",
+	agB, err := h.Agent.Create(ctx, editor.ID, service.AgentInput{
+		WorkspaceID: w.ID, RuntimeID: editorRuntime.ID, Handle: "beta", Name: "B",
 	})
 	require.NoError(t, err)
 
