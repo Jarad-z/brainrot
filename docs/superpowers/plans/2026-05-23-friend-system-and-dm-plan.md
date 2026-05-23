@@ -30,7 +30,7 @@
 ## File map (high-level)
 
 **Backend new:**
-- `migrations/000009_friend_dm.up.sql` / `.down.sql`
+- `migrations/000010_friend_dm.up.sql` / `.down.sql`
 - `pkg/db/queries/friends.sql`
 - `pkg/db/queries/workspace_invitations.sql`
 - `pkg/db/queries/conversations.sql`
@@ -75,12 +75,12 @@
 ## Task 1: Migration up/down
 
 **Files:**
-- Create: `backend/migrations/000009_friend_dm.up.sql`
-- Create: `backend/migrations/000009_friend_dm.down.sql`
+- Create: `backend/migrations/000010_friend_dm.up.sql`
+- Create: `backend/migrations/000010_friend_dm.down.sql`
 
 - [ ] **Step 1: Write up migration**
 
-Path: `backend/migrations/000009_friend_dm.up.sql`
+Path: `backend/migrations/000010_friend_dm.up.sql`
 
 ```sql
 CREATE TABLE user_relationship (
@@ -135,7 +135,7 @@ CREATE TABLE conversation_read_state (
 
 - [ ] **Step 2: Write down migration**
 
-Path: `backend/migrations/000009_friend_dm.down.sql`
+Path: `backend/migrations/000010_friend_dm.down.sql`
 
 ```sql
 DROP TABLE IF EXISTS conversation_read_state;
@@ -168,7 +168,7 @@ Expected: both succeed cleanly.
 - [ ] **Step 5: Commit**
 
 ```
-git add backend/migrations/000009_friend_dm.up.sql backend/migrations/000009_friend_dm.down.sql
+git add backend/migrations/000010_friend_dm.up.sql backend/migrations/000010_friend_dm.down.sql
 git commit -m "feat: add friend_dm migration (relationships, ws invitations, conversations, DMs)"
 ```
 
