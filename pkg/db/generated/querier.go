@@ -34,13 +34,16 @@ type Querier interface {
 	CreateTaskCard(ctx context.Context, arg CreateTaskCardParams) (TaskCard, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (AppUser, error)
 	CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams) (Workspace, error)
+	CreateWorkspaceInvitation(ctx context.Context, arg CreateWorkspaceInvitationParams) (WorkspaceInvitation, error)
 	DecideApproval(ctx context.Context, arg DecideApprovalParams) (ApprovalRequest, error)
 	DeleteAsset(ctx context.Context, id uuid.UUID) error
 	DeleteExpiredSessions(ctx context.Context) error
+	DeleteInvitationsBetweenUsers(ctx context.Context, arg DeleteInvitationsBetweenUsersParams) error
 	DeleteMember(ctx context.Context, arg DeleteMemberParams) error
 	DeleteRelationship(ctx context.Context, arg DeleteRelationshipParams) error
 	DeleteSession(ctx context.Context, tokenHash string) error
 	DeleteTaskCard(ctx context.Context, id uuid.UUID) error
+	DeleteWorkspaceInvitation(ctx context.Context, id uuid.UUID) error
 	EnqueueTask(ctx context.Context, arg EnqueueTaskParams) (AgentTaskQueue, error)
 	FinishRun(ctx context.Context, arg FinishRunParams) error
 	// Returns the (workspace, user)'s active runtime if it exists. Used by
@@ -62,6 +65,7 @@ type Querier interface {
 	GetTaskCard(ctx context.Context, id uuid.UUID) (TaskCard, error)
 	GetUserByEmail(ctx context.Context, email string) (AppUser, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (AppUser, error)
+	GetWorkspaceInvitation(ctx context.Context, id uuid.UUID) (WorkspaceInvitation, error)
 	GetWorkspaceWithRole(ctx context.Context, arg GetWorkspaceWithRoleParams) (GetWorkspaceWithRoleRow, error)
 	InsertAgentMessage(ctx context.Context, arg InsertAgentMessageParams) (Message, error)
 	InsertArtifact(ctx context.Context, arg InsertArtifactParams) (Artifact, error)
@@ -76,6 +80,7 @@ type Querier interface {
 	ListAssetsByProject(ctx context.Context, projectID uuid.UUID) ([]Asset, error)
 	ListBlockedByMe(ctx context.Context, dollar_1 uuid.UUID) ([]ListBlockedByMeRow, error)
 	ListFriends(ctx context.Context, dollar_1 uuid.UUID) ([]ListFriendsRow, error)
+	ListIncomingInvitations(ctx context.Context, inviteeUserID uuid.UUID) ([]ListIncomingInvitationsRow, error)
 	ListIncomingPendingRequests(ctx context.Context, dollar_1 uuid.UUID) ([]ListIncomingPendingRequestsRow, error)
 	ListMembers(ctx context.Context, workspaceID uuid.UUID) ([]ListMembersRow, error)
 	ListMessagesByCard(ctx context.Context, taskCardID uuid.UUID) ([]Message, error)
@@ -85,6 +90,7 @@ type Querier interface {
 	ListRunsByCard(ctx context.Context, taskCardID uuid.UUID) ([]AgentTaskQueue, error)
 	ListRuntimesByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]AgentRuntime, error)
 	ListTaskCardsByProject(ctx context.Context, projectID uuid.UUID) ([]ListTaskCardsByProjectRow, error)
+	ListWorkspaceInvitations(ctx context.Context, workspaceID uuid.UUID) ([]ListWorkspaceInvitationsRow, error)
 	ListWorkspacesForUser(ctx context.Context, userID uuid.UUID) ([]Workspace, error)
 	MarkMessageQueued(ctx context.Context, id uuid.UUID) error
 	// Flips online=false on runtimes whose last heartbeat is older than 60s.
