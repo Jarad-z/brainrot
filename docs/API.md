@@ -1069,7 +1069,33 @@ Browse public agents. Open to any logged-in user.
 - `limit` (default 20, max 100)
 - `offset` (default 0)
 
-**Success (200):** `PublicAgentView[]` — `{id, handle, name, avatar_url?, description, published_at?, install_count, publisher_id, publisher_name, publisher_avatar_url?}`. Notably **does not** expose `instructions`, `mcp_config`, `custom_env`, etc. — publisher's IP stays with the publisher.
+**Success (200):** `PublicAgentView[]`:
+
+```ts
+{
+  id: string,
+  handle: string,
+  name: string,
+  avatar_url?: string,
+  description: string,
+  published_at?: string,
+  install_count: number,
+  publisher_id: string,
+  publisher_name: string,
+  publisher_avatar_url?: string,
+
+  // Plugin capability summary (names + descriptions only; markdown bodies,
+  // shell commands, and MCP server configs are NOT exposed — those are the
+  // publisher's IP).
+  skills:     { name: string, description?: string }[],
+  commands:   { name: string, description?: string }[],
+  subagents:  { name: string, description?: string }[],
+  hooks_count: number,        // total matcher entries across all lifecycle events
+  mcp_servers: string[]       // server names only, sorted; no command/args/env
+}
+```
+
+`instructions`, full `mcp_config`, `custom_env`, `custom_args`, hook command strings, and skill/command/subagent **content bodies** are deliberately omitted. Installers see capability counts and names so they can judge what an agent does; the runtime they install it on never sees the bodies because the agent runs on the publisher's daemon.
 
 ### GET /api/v1/marketplace/agents/{agent_id}
 

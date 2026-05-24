@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -34,10 +36,13 @@ const (
 )
 
 // PublicAgentView is the marketplace card / detail shape — minimum disclosure.
-// Specifically we do NOT surface instructions, custom_env, custom_args, or
-// mcp_config: those are the publisher's IP. Anyone who installs the agent
-// only ever calls it via the publisher's runtime, so the runtime sees those
-// fields but the installer doesn't need to.
+// Plugin capability metadata (skill / command / subagent NAMES + descriptions,
+// hooks count, MCP server names) IS surfaced so browsers can judge what an
+// agent does. The actual content bodies (SKILL.md markdown, hooks.json shell
+// commands, MCP server configs) are NOT — those are the publisher's IP, and
+// any installer only invokes the agent via the publisher's runtime, so the
+// runtime sees the content but the installer doesn't need to. Same goes for
+// instructions / custom_env / custom_args.
 type PublicAgentView struct {
 	ID                 uuid.UUID  `json:"id"`
 	Handle             string     `json:"handle"`
@@ -49,6 +54,28 @@ type PublicAgentView struct {
 	PublisherID        uuid.UUID  `json:"publisher_id"`
 	PublisherName      string     `json:"publisher_name"`
 	PublisherAvatarURL *string    `json:"publisher_avatar_url,omitempty"`
+
+	// Plugin capability summary. Each list carries names + descriptions only;
+	// SKILL.md / command.md / agent.md bodies are NOT included. Empty arrays
+	// (rather than null) so the frontend can iterate without null-checking.
+	Skills    []PluginItemSummary `json:"skills"`
+	Commands  []PluginItemSummary `json:"commands"`
+	Subagents []PluginItemSummary `json:"subagents"`
+	// HooksCount is the number of hook matchers across all lifecycle events
+	// (PreToolUse + PostToolUse + SessionStart + ...). 0 = no hooks. We
+	// don't expose the actual shell commands — they're the publisher's IP
+	// and arguably the most sensitive field.
+	HooksCount int `json:"hooks_count"`
+	// MCPServers is the list of MCP server NAMES (top-level keys in the
+	// folded mcpServers map). Configs (command, args, env) are not exposed.
+	MCPServers []string `json:"mcp_servers"`
+}
+
+// PluginItemSummary is the marketplace-safe projection of a skill / command /
+// subagent: just the name + optional description, no markdown body.
+type PluginItemSummary struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 }
 
 // InstallView is what an install owner sees in their workspace's install list.
@@ -263,6 +290,74 @@ func (s *Marketplace) ListInstalls(ctx context.Context, wsID, callerID uuid.UUID
 
 // --- row → view mappers (pgtype.Text → *string conversion happens here) ---
 
+// pluginSummariesFromJSONB decodes a JSONB blob of {name, description, content}
+// objects into the marketplace-safe {name, description} projection. We
+// deliberately drop content here so a misuse downstream can't accidentally
+// re-include it in the wire response. nil input → empty slice, not null,
+// so the JSON wire format is stable.
+func pluginSummariesFromJSONB(raw []byte) []PluginItemSummary {
+	if len(raw) == 0 {
+		return []PluginItemSummary{}
+	}
+	var probe []struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return []PluginItemSummary{}
+	}
+	out := make([]PluginItemSummary, len(probe))
+	for i, p := range probe {
+		out[i] = PluginItemSummary{Name: p.Name, Description: p.Description}
+	}
+	return out
+}
+
+// hooksCountFromJSONB counts hook matchers across every top-level event key.
+// Shape is {EventName: [{matcher, hooks: [...]}], ...}; we count each
+// matcher entry (which is what users add in the UI). 0 for {} or invalid JSON.
+func hooksCountFromJSONB(raw []byte) int {
+	if len(raw) == 0 {
+		return 0
+	}
+	var probe map[string][]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return 0
+	}
+	n := 0
+	for _, matchers := range probe {
+		n += len(matchers)
+	}
+	return n
+}
+
+// mcpServerNamesFromJSONB returns the top-level server names. Handles both
+// the canonical {"mcpServers": {name: cfg, ...}} shape and the bare
+// {name: cfg, ...} shape (see writeAgentPlugin's auto-wrap). Returns
+// empty slice (not nil) for absent / empty / invalid input.
+func mcpServerNamesFromJSONB(raw []byte) []string {
+	if len(raw) == 0 {
+		return []string{}
+	}
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return []string{}
+	}
+	// Unwrap canonical shape.
+	if inner, ok := probe["mcpServers"]; ok && len(probe) == 1 {
+		var nested map[string]json.RawMessage
+		if err := json.Unmarshal(inner, &nested); err == nil {
+			probe = nested
+		}
+	}
+	out := make([]string, 0, len(probe))
+	for k := range probe {
+		out = append(out, k)
+	}
+	sort.Strings(out) // deterministic order for tests + UI
+	return out
+}
+
 func publicViewFromSearchRow(r dbgen.SearchPublicAgentsRow) PublicAgentView {
 	var av, pAv *string
 	if r.AvatarUrl.Valid {
@@ -278,6 +373,11 @@ func publicViewFromSearchRow(r dbgen.SearchPublicAgentsRow) PublicAgentView {
 		Description: r.Description, PublishedAt: r.PublishedAt,
 		InstallCount: r.InstallCount,
 		PublisherID:  r.PublisherID, PublisherName: r.PublisherName, PublisherAvatarURL: pAv,
+		Skills:     pluginSummariesFromJSONB(r.Skills),
+		Commands:   pluginSummariesFromJSONB(r.Commands),
+		Subagents:  pluginSummariesFromJSONB(r.Subagents),
+		HooksCount: hooksCountFromJSONB(r.Hooks),
+		MCPServers: mcpServerNamesFromJSONB(r.McpConfig),
 	}
 }
 
@@ -296,6 +396,11 @@ func publicViewFromGetRow(r dbgen.GetPublicAgentRow) PublicAgentView {
 		Description: r.Description, PublishedAt: r.PublishedAt,
 		InstallCount: r.InstallCount,
 		PublisherID:  r.PublisherID, PublisherName: r.PublisherName, PublisherAvatarURL: pAv,
+		Skills:     pluginSummariesFromJSONB(r.Skills),
+		Commands:   pluginSummariesFromJSONB(r.Commands),
+		Subagents:  pluginSummariesFromJSONB(r.Subagents),
+		HooksCount: hooksCountFromJSONB(r.Hooks),
+		MCPServers: mcpServerNamesFromJSONB(r.McpConfig),
 	}
 }
 
