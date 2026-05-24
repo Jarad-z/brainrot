@@ -27,7 +27,7 @@ Brainrot 当前的 agent 模型是 **workspace-bound + runtime-bound**:
 
 ## 数据模型
 
-### Migration `000011_agent_marketplace.up.sql`
+### Migration `000012_agent_marketplace.up.sql`
 
 ```sql
 -- 1) Agent 加 visibility(默认 private 不打破现有行为)
@@ -245,7 +245,7 @@ DELETE /api/v1/workspaces/{ws_id}/agent-installs/{install_id}        → 204
 ## 关键改动文件清单(代表性)
 
 **Backend new**:
-- `migrations/000011_agent_marketplace.up.sql` / `.down.sql`
+- `migrations/000012_agent_marketplace.up.sql` / `.down.sql`
 - `pkg/db/queries/marketplace.sql`(SearchPublicAgents, ListInstalls, Install/Uninstall, Publish/Unpublish)
 - `internal/service/marketplace.go` + `marketplace_test.go`
 - `internal/handler/marketplace.go` + `marketplace_test.go`
