@@ -80,7 +80,13 @@ func newRouter(d Deps) *chi.Mux {
 			r.Patch("/workspaces/{ws_id}/members/{user_id}", (&handler.MemberHandler{Svc: d.Workspace}).UpdateRole)
 			r.Delete("/workspaces/{ws_id}/members/me", (&handler.MemberHandler{Svc: d.Workspace}).Leave)
 			r.Delete("/workspaces/{ws_id}/members/{user_id}", (&handler.MemberHandler{Svc: d.Workspace}).Remove)
-			r.Post("/workspaces/{ws_id}/invitations", (&handler.InvitationHandler{Svc: d.Workspace}).Invite)
+			// Invitation routes disabled — handler rewritten in Task 21 to use
+			// service.WorkspaceInvitation; Deps needs WorkspaceInvitation wired
+			// (Task 23) before these can be re-registered. See plan for the new
+			// route shape: POST/GET on /workspaces/{ws_id}/invitations,
+			// DELETE on /workspaces/{ws_id}/invitations/{inv_id},
+			// GET on /invitations, PATCH on /invitations/{inv_id}.
+			// r.Post("/workspaces/{ws_id}/invitations", (&handler.InvitationHandler{Svc: d.WorkspaceInvitation}).Create)
 			r.Post("/workspaces/{ws_id}/install-tokens", wh.IssueInstallToken)
 			r.Get("/workspaces/{ws_id}/runtimes", wh.ListRuntimes)
 			r.Get("/workspaces/{ws_id}/agents", agh.List)
