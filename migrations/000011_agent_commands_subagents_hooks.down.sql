@@ -1,0 +1,3 @@
+ALTER TABLE agent DROP COLUMN commands;
+ALTER TABLE agent DROP COLUMN subagents;
+ALTER TABLE agent DROP COLUMN hooks;
