@@ -24,6 +24,9 @@
 - No `-race` flag on Windows (no gcc toolchain).
 - `golang-migrate` opaque file URL on Windows: `file:D:/brainrot-workspace/backend/.worktrees/feature-friend-dm/migrations`.
 - New `_test.go` files MUST start with `//go:build integration` build tag (match existing pattern in `internal/service` and `internal/handler`).
+- **Handler helpers already present (discovered in Task 17+21 — do NOT redefine):**
+  - `writeJSON(w http.ResponseWriter, code int, v any)` lives in `internal/handler/auth.go:89`. **3 arguments** — pass status code explicitly. Plan's friend.go / conversation.go snippets show a 2-arg version; use the 3-arg form instead, e.g. `writeJSON(w, http.StatusOK, list)`.
+  - `decideReq{Decision, Note}` exists in `internal/handler/approval.go:15` for approval flow. Friend & invitation handlers need a different shape `{Action: "accept"|"decline"}` — define **package-local** types with distinct names: `invitationDecideReq` (added in Task 21) and `friendDecideReq` for Task 18. Do NOT reuse the approval `decideReq`.
 
 ---
 
