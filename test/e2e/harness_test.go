@@ -109,9 +109,9 @@ func newHarness(t *testing.T) *Harness {
 			r.Get("/workspaces/{ws_id}/members", (&handler.MemberHandler{Svc: wsS}).List)
 			r.Patch("/workspaces/{ws_id}/members/{user_id}", (&handler.MemberHandler{Svc: wsS}).UpdateRole)
 			r.Delete("/workspaces/{ws_id}/members/{user_id}", (&handler.MemberHandler{Svc: wsS}).Remove)
-			// Invitation route disabled — handler rewritten in Task 21 to use
-			// service.WorkspaceInvitation, not service.Workspace. Re-wired in Task 23.
-			// r.Post("/workspaces/{ws_id}/invitations", (&handler.InvitationHandler{Svc: wsInvS}).Create)
+			// Invitation routes skipped: e2e harness does not exercise invitation v2
+			// (would require constructing service.WorkspaceInvitation + Friend here).
+			// Coverage lives in internal/handler invitation_test.go.
 			r.Post("/workspaces/{ws_id}/install-tokens", wh.IssueInstallToken)
 			r.Get("/workspaces/{ws_id}/runtimes", wh.ListRuntimes)
 			r.Post("/workspaces/{ws_id}/agents", (&handler.AgentHandler{Svc: agS}).Create)

@@ -64,6 +64,9 @@ func newRouter(d Deps) *chi.Mux {
 	mh := &handler.MessageHandler{Svc: d.Message, OnWakeup: d.OnWakeup}
 	asth := &handler.AssetHandler{Svc: d.Asset}
 	gh := &handler.GapHandler{Pool: d.Pool, WS: d.Workspace}
+	fh := &handler.FriendHandler{Svc: d.Friend}
+	ch := &handler.ConversationHandler{Svc: d.Conversation}
+	ih := &handler.InvitationHandler{Svc: d.WorkspaceInvitation}
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Post("/auth/register", ah.Register)
@@ -83,13 +86,32 @@ func newRouter(d Deps) *chi.Mux {
 			r.Patch("/workspaces/{ws_id}/members/{user_id}", (&handler.MemberHandler{Svc: d.Workspace}).UpdateRole)
 			r.Delete("/workspaces/{ws_id}/members/me", (&handler.MemberHandler{Svc: d.Workspace}).Leave)
 			r.Delete("/workspaces/{ws_id}/members/{user_id}", (&handler.MemberHandler{Svc: d.Workspace}).Remove)
-			// Invitation routes disabled — handler rewritten in Task 21 to use
-			// service.WorkspaceInvitation; Deps needs WorkspaceInvitation wired
-			// (Task 23) before these can be re-registered. See plan for the new
-			// route shape: POST/GET on /workspaces/{ws_id}/invitations,
-			// DELETE on /workspaces/{ws_id}/invitations/{inv_id},
-			// GET on /invitations, PATCH on /invitations/{inv_id}.
-			// r.Post("/workspaces/{ws_id}/invitations", (&handler.InvitationHandler{Svc: d.WorkspaceInvitation}).Create)
+
+			// Users / friends / DMs
+			r.Post("/users/search", fh.Search)
+
+			r.Get("/friends", fh.List)
+			r.Get("/friends/requests", fh.ListRequests)
+			r.Post("/friends/requests", fh.SendRequest)
+			r.Patch("/friends/requests/{from_user_id}", fh.DecideRequest)
+			r.Delete("/friends/{user_id}", fh.Remove)
+			r.Post("/friends/{user_id}/block", fh.Block)
+			r.Delete("/friends/{user_id}/block", fh.Unblock)
+			r.Get("/friends/blocked", fh.ListBlocked)
+
+			// Workspace invitations v2
+			r.Post("/workspaces/{ws_id}/invitations", ih.Create)
+			r.Get("/workspaces/{ws_id}/invitations", ih.ListForWorkspace)
+			r.Delete("/workspaces/{ws_id}/invitations/{inv_id}", ih.Revoke)
+			r.Get("/invitations", ih.ListIncoming)
+			r.Patch("/invitations/{inv_id}", ih.Decide)
+
+			// Direct messages
+			r.Get("/conversations", ch.List)
+			r.Post("/conversations", ch.Send)
+			r.Get("/conversations/{conv_id}/messages", ch.GetMessages)
+			r.Post("/conversations/{conv_id}/read", ch.MarkRead)
+
 			r.Post("/workspaces/{ws_id}/install-tokens", wh.IssueInstallToken)
 			r.Get("/workspaces/{ws_id}/runtimes", wh.ListRuntimes)
 			r.Get("/workspaces/{ws_id}/agents", agh.List)
