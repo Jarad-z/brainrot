@@ -61,26 +61,32 @@ func main() {
 	runSvc := service.NewRun(pool, q).WithBus(bus)
 	artSvc := service.NewArtifact(pool, q, bs).WithBus(bus)
 	apSvc := service.NewApproval(pool, q).WithBus(bus).WithNotifier(&notifier).WithWorkspace(wsSvc)
+	frSvc := service.NewFriend(pool, q, bus)
+	convSvc := service.NewConversation(pool, q, bus, frSvc)
+	wiSvc := service.NewWorkspaceInvitation(pool, q, bus, wsSvc, frSvc)
 	sweeper := service.NewSweeper(pool, q, bus, &notifier, apSvc)
 	go sweeper.Run(ctx)
 
 	deps := Deps{
-		Pool:        pool,
-		Auth:        service.NewAuth(pool, q),
-		Workspace:   wsSvc,
-		Runtime:     rtSvc,
-		Agent:       agSvc,
-		Project:     pjSvc,
-		Task:        tkSvc,
-		Message:     msgSvc,
-		Asset:       asSvc,
-		Run:         runSvc,
-		Artifact:    artSvc,
-		Approval:    apSvc,
-		BrowserHub:  rtHub,
-		DaemonHub:   dHub,
-		OnWakeup:    notifier.Wakeup,
-		OnCancelRun: notifier.CancelRun,
+		Pool:                pool,
+		Auth:                service.NewAuth(pool, q),
+		Workspace:           wsSvc,
+		Runtime:             rtSvc,
+		Agent:               agSvc,
+		Project:             pjSvc,
+		Task:                tkSvc,
+		Message:             msgSvc,
+		Asset:               asSvc,
+		Run:                 runSvc,
+		Artifact:            artSvc,
+		Approval:            apSvc,
+		Friend:              frSvc,
+		Conversation:        convSvc,
+		WorkspaceInvitation: wiSvc,
+		BrowserHub:          rtHub,
+		DaemonHub:           dHub,
+		OnWakeup:            notifier.Wakeup,
+		OnCancelRun:         notifier.CancelRun,
 	}
 
 	srv := &http.Server{

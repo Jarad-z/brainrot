@@ -15,22 +15,25 @@ import (
 )
 
 type Deps struct {
-	Pool        *pgxpool.Pool
-	Auth        *service.Auth
-	Workspace   *service.Workspace
-	Runtime     *service.Runtime
-	Agent       *service.Agent
-	Project     *service.Project
-	Task        *service.Task
-	Message     *service.Message
-	Asset       *service.Asset
-	Run         *service.Run
-	Artifact    *service.Artifact
-	Approval    *service.Approval
-	BrowserHub  *realtime.Hub
-	DaemonHub   *daemonws.Hub
-	OnCancelRun func(runtimeID, runID uuid.UUID)
-	OnWakeup    func(runtimeID uuid.UUID)
+	Pool                *pgxpool.Pool
+	Auth                *service.Auth
+	Workspace           *service.Workspace
+	Runtime             *service.Runtime
+	Agent               *service.Agent
+	Project             *service.Project
+	Task                *service.Task
+	Message             *service.Message
+	Asset               *service.Asset
+	Run                 *service.Run
+	Artifact            *service.Artifact
+	Approval            *service.Approval
+	Friend              *service.Friend
+	Conversation        *service.Conversation
+	WorkspaceInvitation *service.WorkspaceInvitation
+	BrowserHub          *realtime.Hub
+	DaemonHub           *daemonws.Hub
+	OnCancelRun         func(runtimeID, runID uuid.UUID)
+	OnWakeup            func(runtimeID uuid.UUID)
 }
 
 func corsWrap(next http.Handler) http.Handler {
