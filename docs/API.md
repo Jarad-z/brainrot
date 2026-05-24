@@ -211,13 +211,40 @@ POST /api/v1/workspaces/{ws_id}/agents
   "description":  "Drafts copy",
   "instructions": "You are ...", // 系统提示
   "model":        "claude-opus-4-7",
-  "custom_env":   { "MY_KEY": "v" },
+  "custom_env":   { "ANTHROPIC_API_KEY": "sk-..." },
   "custom_args":  ["--flag"],
-  "mcp_config":   { ... }        // 透传到 claude --mcp-config
+  "mcp_config":   { "mcpServers": { ... } },  // 折叠进 plugin.json.mcpServers
+  "plugin_name":  "writer",       // 可选，省略时取 handle
+  "skills": [
+    { "name": "ship", "description": "...", "content": "# ship\n..." }
+  ],
+  "commands": [
+    { "name": "review", "description": "...", "content": "# /review\n..." }
+  ],
+  "subagents": [
+    { "name": "fact-checker", "description": "...", "content": "---\nmodel: ...\n---\n..." }
+  ],
+  "hooks": {                       // 直接透传到 <plugin>/hooks/hooks.json
+    "PostToolUse": [ { "matcher": "Edit", "hooks": [ { "type": "command", "command": "..." } ] } ]
+  }
 }
 ```
 
-- `201` → `Agent`。请求体的 `custom_env` / `custom_args` / `mcp_config` 是裸 JSON（对象/数组）。
+- `201` → `Agent`。`custom_env` / `custom_args` / `mcp_config` / `skills` / `commands` / `subagents` / `hooks` 都是裸 JSON（对象/数组）。
+- **MCP fold-in**：`mcp_config` 在 wire 上保持不变。Daemon 把它折进 plugin 树的 `.claude-plugin/plugin.json` 的 `mcpServers` 字段，**不再**产出 `<workdir>/.mcp.json`，CLI 也不再传 `--mcp-config`。一个 plugin 目录承载所有能力。
+- **Hooks 信任模型**：hooks 内容**不做语义校验**（命令字符串就是 raw shell）。当前 agent owner == runtime owner，本机自负责。后续若上线跨用户 agent 分发（PluginHub），hooks 的信任模型必须重新设计。
+
+#### Limits（service 层硬限制，超过即 400）
+
+| 字段 | 上限 |
+|------|------|
+| `instructions` | 32 KB（响应里 `instructions_bytes` 告知客户端实际长度，可用于 8 KB 软警告） |
+| `skills` | 最多 20 个，单个 content ≤ 64 KB |
+| `commands` | 最多 20 个，单个 content ≤ 64 KB |
+| `subagents` | 最多 20 个，单个 content ≤ 64 KB |
+| `hooks` | 整个 JSON blob ≤ 32 KB，且必须解出为对象 |
+| skill/command/subagent `name` | 必须匹配 `^[a-z][a-z0-9_-]{0,63}$`，**大小写不敏感唯一** |
+| `custom_env` | key 必须以 `ANTHROPIC_` / `MCP_` / `CLAUDE_` 之一开头；禁用 `PATH` / `HOME` / `LD_PRELOAD` 等 |
 
 ### 单个 agent 详情
 
@@ -241,7 +268,11 @@ PATCH /api/v1/agents/{agent_id}
   "model"?:        "claude-sonnet-4-6",
   "custom_env"?:   { "ANTHROPIC_API_KEY": "sk-..." },
   "custom_args"?:  ["--flag"],
-  "mcp_config"?:   { ... }
+  "mcp_config"?:   { "mcpServers": { ... } },
+  "skills"?:       [ { "name": "...", "content": "..." } ],
+  "commands"?:     [ { "name": "...", "content": "..." } ],
+  "subagents"?:    [ { "name": "...", "content": "..." } ],
+  "hooks"?:        { ... }
 }
 ```
 
@@ -249,6 +280,7 @@ PATCH /api/v1/agents/{agent_id}
 - `403` 不是 owner / editor。
 - `handle` **不可改**（保持工作区内唯一约束的稳定性）。
 - 语义：字段**省略或 `null`** = 保留原值；**`{}` / `[]`** = 显式清空。注意区分。
+- `skills` / `commands` / `subagents` / `hooks` 都遵循同样的「省略保留、空清空」语义。
 
 ### 归档 agent
 
@@ -571,11 +603,17 @@ Cookie: brainrot_session=...
   id: string, workspace_id: string, runtime_id: string,
   handle: string, name: string, avatar_url: string | null,
   description: string, instructions: string,
+  instructions_bytes: number,              // len(instructions)，给客户端做软警告
+  plugin_name?: string,                    // 省略则 daemon 端 derive 自 handle
   backend_type: "claude",
   model: string | null,
   custom_env:  { [k: string]: string },   // 已解码对象
   custom_args: string[],                   // 已解码数组
-  mcp_config:  Record<string, any>,        // 已解码对象
+  mcp_config:  Record<string, any>,        // 已解码对象；daemon 把它折进 plugin.json.mcpServers
+  skills:    { name: string, description?: string, content: string }[],
+  commands:  { name: string, description?: string, content: string }[],
+  subagents: { name: string, description?: string, content: string }[],
+  hooks:     Record<string, any>,         // 已解码对象；空对象 {} = 未配置 hooks
   archived: boolean,
   created_at: string, updated_at: string
 }
