@@ -16,8 +16,11 @@ var (
 	ErrNotMember     = errors.New("rbac: not a member of this workspace")
 	ErrInvalidArg    = errors.New("invalid argument")
 	ErrUserNotFound  = errors.New("user: not found")
-	ErrAlreadyMember = errors.New("user is already a member of this workspace")
-	ErrLastOwner     = errors.New("workspace: cannot leave as last owner")
+	ErrAlreadyMember        = errors.New("user is already a member of this workspace")
+	ErrLastOwner            = errors.New("workspace: cannot leave as last owner")
+	ErrInviteeBlockedInviter = errors.New("invitation: invitee has blocked inviter")
+	ErrInviteeAlreadyMember  = errors.New("invitation: invitee is already a member")
+	ErrInvitationNotFound    = errors.New("invitation: not found")
 )
 
 const (
@@ -123,33 +126,6 @@ func (s *Workspace) RemoveMember(ctx context.Context, wsID, target, caller uuid.
 	return s.q.DeleteMember(ctx, dbgen.DeleteMemberParams{
 		WorkspaceID: wsID, UserID: target,
 	})
-}
-
-// InviteByEmail looks up a user by email and adds them as a member with role.
-// v1 has no separate invitation/pending state — if the email maps to no user,
-// caller gets ErrUserNotFound and must ask the user to register first.
-// Owner-only.
-func (s *Workspace) InviteByEmail(ctx context.Context, wsID, caller uuid.UUID, email, role string) error {
-	if err := s.requireRole(ctx, wsID, caller, RoleOwner); err != nil {
-		return err
-	}
-	if role != RoleOwner && role != RoleEditor && role != RoleViewer {
-		return ErrInvalidArg
-	}
-	u, err := s.q.GetUserByEmail(ctx, email)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrUserNotFound
-		}
-		return err
-	}
-	err = s.q.AddMember(ctx, dbgen.AddMemberParams{
-		WorkspaceID: wsID, UserID: u.ID, Role: role,
-	})
-	if err != nil && isUniqueViolation(err) {
-		return ErrAlreadyMember
-	}
-	return err
 }
 
 // ListMembers returns all members of wsID (with email/name/avatar). Member-only.

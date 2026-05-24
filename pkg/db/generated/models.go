@@ -117,6 +117,28 @@ type Asset struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+type Conversation struct {
+	ID            uuid.UUID  `json:"id"`
+	UserLo        uuid.UUID  `json:"user_lo"`
+	UserHi        uuid.UUID  `json:"user_hi"`
+	CreatedAt     time.Time  `json:"created_at"`
+	LastMessageAt *time.Time `json:"last_message_at"`
+}
+
+type ConversationReadState struct {
+	ConversationID uuid.UUID `json:"conversation_id"`
+	UserID         uuid.UUID `json:"user_id"`
+	LastReadAt     time.Time `json:"last_read_at"`
+}
+
+type DirectMessage struct {
+	ID             uuid.UUID  `json:"id"`
+	ConversationID uuid.UUID  `json:"conversation_id"`
+	SenderID       *uuid.UUID `json:"sender_id"`
+	Body           string     `json:"body"`
+	CreatedAt      time.Time  `json:"created_at"`
+}
+
 type InstallToken struct {
 	TokenHash         string     `json:"token_hash"`
 	WorkspaceID       uuid.UUID  `json:"workspace_id"`
@@ -163,6 +185,15 @@ type TaskCard struct {
 	DoneAt    *time.Time `json:"done_at"`
 }
 
+type UserRelationship struct {
+	UserLo    uuid.UUID `json:"user_lo"`
+	UserHi    uuid.UUID `json:"user_hi"`
+	Status    string    `json:"status"`
+	ActorID   uuid.UUID `json:"actor_id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 type UserSession struct {
 	TokenHash string    `json:"token_hash"`
 	UserID    uuid.UUID `json:"user_id"`
@@ -177,6 +208,15 @@ type Workspace struct {
 	OwnerID   uuid.UUID `json:"owner_id"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type WorkspaceInvitation struct {
+	ID            uuid.UUID `json:"id"`
+	WorkspaceID   uuid.UUID `json:"workspace_id"`
+	InviteeUserID uuid.UUID `json:"invitee_user_id"`
+	InviterUserID uuid.UUID `json:"inviter_user_id"`
+	Role          string    `json:"role"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 type WorkspaceMember struct {

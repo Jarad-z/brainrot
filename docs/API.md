@@ -1,5 +1,7 @@
 # Brainrot Backend API
 
+> **Breaking change (2026-05-23):** `POST /api/v1/workspaces/{ws_id}/invitations` body changed from `{email, role}` to `{invitee_user_id, role}`. Inviting a user now requires accepted friendship — see the new "Friends" and "Workspace Invitations (v2)" sections below.
+
 供前端 coding agent 使用的 HTTP + WebSocket 接口手册。所有路径以 server 监听地址为基（默认 `http://localhost:8080`）。
 
 ## 总览
@@ -809,3 +811,193 @@ POST   /api/v1/approvals/{approval_id}/decide
 
 GET    /ws                                              // WebSocket
 ```
+
+---
+
+## Friends
+
+Friend graph + email-based user discovery. All endpoints require an authenticated session.
+
+### POST /api/v1/users/search
+
+Exact-match user lookup by email. Used to find people to friend.
+
+**Request body:** `{"email": "alice@example.com"}`
+**Success (200):** `UserSummary` JSON — `{id, name, email, avatar_url?, relationship_status}` where `relationship_status ∈ {"none","pending_outgoing","pending_incoming","accepted","blocked_by_me","blocked_by_them"}`.
+**Errors:**
+- 400 `email required`
+- 404 `user_not_found` — also returned when the target has blocked the caller (leakage prevention; the caller cannot distinguish "doesn't exist" from "has blocked me").
+
+### GET /api/v1/friends
+
+List all accepted friends.
+
+**Success (200):** `UserSummary[]`. Each entry has `relationship_status = "accepted"`.
+
+### GET /api/v1/friends/requests
+
+List pending incoming friend requests (people who sent me a request I haven't yet accepted/declined).
+
+**Success (200):** `UserSummary[]` with `relationship_status = "pending_incoming"`.
+
+### POST /api/v1/friends/requests
+
+Send a friend request.
+
+**Request body:** `{"to_user_id": "<uuid>"}`
+**Success (204):** No content.
+**Errors:**
+- 400 `bad json` / `self_target` (caller is self)
+- 403 `blocked` — target has blocked me
+- 409 `friend: already friends` / `friend: request already pending` / `already_blocked` (caller has blocked target)
+
+**WS event emitted:** `friend.request.sent` to target user scope.
+
+### PATCH /api/v1/friends/requests/{from_user_id}
+
+Accept or decline a pending request from `from_user_id`.
+
+**Request body:** `{"action": "accept"}` or `{"action": "decline"}`
+**Success (204):** No content.
+**Errors:** 400 on bad action, on no-such-pending, on bad UUID.
+
+**WS event emitted:** `friend.request.accepted` or `friend.request.declined` to requester's user scope. Accept also lazily creates a conversation row.
+
+### DELETE /api/v1/friends/{user_id}
+
+Unfriend. Keeps DM history intact (per spec).
+
+**Success (204).** Error 400 if no accepted relationship.
+
+**WS event:** `friend.removed` to other party's user scope.
+
+### POST /api/v1/friends/{user_id}/block
+
+Block a user. Silent — no WS event emitted to the blocked party. Atomically deletes any pending workspace invitations between the pair.
+
+**Success (204).** 400 `self_target` if blocking self.
+
+### DELETE /api/v1/friends/{user_id}/block
+
+Unblock. Silent — no WS event.
+
+**Success (204).** No-op if not currently blocking that user.
+
+### GET /api/v1/friends/blocked
+
+List users I have blocked.
+
+**Success (200):** `UserSummary[]` with `relationship_status = "blocked_by_me"`.
+
+---
+
+## Workspace Invitations (v2)
+
+Replaces the old `POST /workspaces/{ws_id}/invitations` `{email, role}` flow. Inviter and invitee must be accepted friends, and the invitee must explicitly accept before joining.
+
+### POST /api/v1/workspaces/{ws_id}/invitations
+
+Owner-only. Create a pending invitation for an existing friend.
+
+**Request body:** `{"invitee_user_id": "<uuid>", "role": "editor"}` — role ∈ {`owner`, `editor`, `viewer`}.
+**Success (204).**
+**Errors:**
+- 400 bad ws_id / bad json / unknown role
+- 403 `forbidden` (caller not owner) / `not_friends`
+- 409 `invitee_blocked_inviter` (UI: "user has declined to receive invitations from you") / `already_member` / `invitation_exists` (duplicate pending)
+
+**WS event:** `workspace.invitation.created` to invitee's user scope.
+
+### GET /api/v1/workspaces/{ws_id}/invitations
+
+Owner-only. List pending invitations on this workspace.
+
+**Success (200):** `InvitationView[]` — `{id, workspace_id, inviter_id, invitee_id, invitee_name, invitee_email, role, created_at}`.
+
+### DELETE /api/v1/workspaces/{ws_id}/invitations/{inv_id}
+
+Owner-only. Revoke a pending invitation.
+
+**Success (204).** **WS event:** `workspace.invitation.revoked` to invitee's user scope.
+
+### GET /api/v1/invitations
+
+List my incoming invitations (across all workspaces).
+
+**Success (200):** `InvitationView[]` — includes `workspace_name`, `workspace_slug`, `inviter_name` for display.
+
+### PATCH /api/v1/invitations/{inv_id}
+
+Accept or decline a workspace invitation. Only the invitee can call this.
+
+**Request body:** `{"action": "accept"}` or `{"action": "decline"}`
+**Success (204).** Accept is atomic: creates `workspace_member` + deletes the invitation in one transaction.
+
+**WS events:**
+- Accept: `workspace.invitation.accepted` to inviter's user scope AND to the workspace scope (so all current members see the new member).
+- Decline: `workspace.invitation.declined` to inviter's user scope.
+
+---
+
+## Direct Messages
+
+1:1 text DM between accepted friends. Read state is per-user and monotonic.
+
+### GET /api/v1/conversations
+
+List my conversations sorted by `last_message_at DESC NULLS LAST`.
+
+**Success (200):** `ConvSummary[]` — `{id, peer: UserSummary, last_message_preview?, last_message_at?, unread_count}`.
+
+### POST /api/v1/conversations
+
+Send a DM. Lazy-creates the conversation row if needed.
+
+**Request body:** `{"peer_user_id": "<uuid>", "body": "text"}`
+**Success (200):** `DirectMessage` — `{id, conversation_id, sender_id, body, created_at}`. `sender_id` is nullable (becomes null when the sender account is deleted).
+**Errors:**
+- 403 `not_friends` / `blocked` (either side has blocked)
+- 400 bad json / empty body
+
+**WS event:** `dm.sent` to BOTH participants' user scopes (sender included for multi-device sync). Payload: `{conversation_id, message: DirectMessage}`.
+
+### GET /api/v1/conversations/{conv_id}/messages
+
+Paginate messages in a conversation. Reverse chronological.
+
+**Query params:**
+- `before` (RFC3339): only return messages with `created_at < before`. Omit for "latest page".
+- `limit` (int, default 50, max 200): page size.
+
+**Success (200):** `DirectMessage[]` in DESC order.
+**Errors:** 403 `forbidden` if caller is not a participant.
+
+### POST /api/v1/conversations/{conv_id}/read
+
+Mark the conversation read up to a timestamp. Monotonic (will not move the pointer backwards).
+
+**Request body:** `{"up_to": "<RFC3339 timestamp>"}` — omit `up_to` (or pass zero) to mean "now".
+**Success (204).**
+
+**WS event:** `dm.read` to caller's own user scope only (multi-device badge sync).
+
+---
+
+## WebSocket events (new for friend / DM / invitation)
+
+All events delivered on the `user` scope (auto-subscribed on WS connect):
+
+| Event | Payload |
+|---|---|
+| `friend.request.sent` | `{from_id}` |
+| `friend.request.accepted` | `{by_user_id}` |
+| `friend.request.declined` | `{by_user_id}` |
+| `friend.removed` | `{by_user_id}` |
+| `workspace.invitation.created` | `{invitation_id, workspace_id, inviter_id, role}` |
+| `workspace.invitation.accepted` | `{invitation_id, workspace_id, by_user_id}` (user scope) or `{user_id, role}` (workspace scope) |
+| `workspace.invitation.declined` | `{invitation_id, workspace_id, by_user_id}` |
+| `workspace.invitation.revoked` | `{invitation_id, workspace_id}` |
+| `dm.sent` | `{conversation_id, message: DirectMessage}` |
+| `dm.read` | `{conversation_id, last_read_at}` |
+
+Block and unblock do NOT emit events — silent by design.

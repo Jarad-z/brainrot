@@ -15,22 +15,25 @@ import (
 )
 
 type Deps struct {
-	Pool        *pgxpool.Pool
-	Auth        *service.Auth
-	Workspace   *service.Workspace
-	Runtime     *service.Runtime
-	Agent       *service.Agent
-	Project     *service.Project
-	Task        *service.Task
-	Message     *service.Message
-	Asset       *service.Asset
-	Run         *service.Run
-	Artifact    *service.Artifact
-	Approval    *service.Approval
-	BrowserHub  *realtime.Hub
-	DaemonHub   *daemonws.Hub
-	OnCancelRun func(runtimeID, runID uuid.UUID)
-	OnWakeup    func(runtimeID uuid.UUID)
+	Pool                *pgxpool.Pool
+	Auth                *service.Auth
+	Workspace           *service.Workspace
+	Runtime             *service.Runtime
+	Agent               *service.Agent
+	Project             *service.Project
+	Task                *service.Task
+	Message             *service.Message
+	Asset               *service.Asset
+	Run                 *service.Run
+	Artifact            *service.Artifact
+	Approval            *service.Approval
+	Friend              *service.Friend
+	Conversation        *service.Conversation
+	WorkspaceInvitation *service.WorkspaceInvitation
+	BrowserHub          *realtime.Hub
+	DaemonHub           *daemonws.Hub
+	OnCancelRun         func(runtimeID, runID uuid.UUID)
+	OnWakeup            func(runtimeID uuid.UUID)
 }
 
 func corsWrap(next http.Handler) http.Handler {
@@ -61,6 +64,9 @@ func newRouter(d Deps) *chi.Mux {
 	mh := &handler.MessageHandler{Svc: d.Message, OnWakeup: d.OnWakeup}
 	asth := &handler.AssetHandler{Svc: d.Asset}
 	gh := &handler.GapHandler{Pool: d.Pool, WS: d.Workspace}
+	fh := &handler.FriendHandler{Svc: d.Friend}
+	ch := &handler.ConversationHandler{Svc: d.Conversation}
+	ih := &handler.InvitationHandler{Svc: d.WorkspaceInvitation}
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Post("/auth/register", ah.Register)
@@ -80,7 +86,32 @@ func newRouter(d Deps) *chi.Mux {
 			r.Patch("/workspaces/{ws_id}/members/{user_id}", (&handler.MemberHandler{Svc: d.Workspace}).UpdateRole)
 			r.Delete("/workspaces/{ws_id}/members/me", (&handler.MemberHandler{Svc: d.Workspace}).Leave)
 			r.Delete("/workspaces/{ws_id}/members/{user_id}", (&handler.MemberHandler{Svc: d.Workspace}).Remove)
-			r.Post("/workspaces/{ws_id}/invitations", (&handler.InvitationHandler{Svc: d.Workspace}).Invite)
+
+			// Users / friends / DMs
+			r.Post("/users/search", fh.Search)
+
+			r.Get("/friends", fh.List)
+			r.Get("/friends/requests", fh.ListRequests)
+			r.Post("/friends/requests", fh.SendRequest)
+			r.Patch("/friends/requests/{from_user_id}", fh.DecideRequest)
+			r.Delete("/friends/{user_id}", fh.Remove)
+			r.Post("/friends/{user_id}/block", fh.Block)
+			r.Delete("/friends/{user_id}/block", fh.Unblock)
+			r.Get("/friends/blocked", fh.ListBlocked)
+
+			// Workspace invitations v2
+			r.Post("/workspaces/{ws_id}/invitations", ih.Create)
+			r.Get("/workspaces/{ws_id}/invitations", ih.ListForWorkspace)
+			r.Delete("/workspaces/{ws_id}/invitations/{inv_id}", ih.Revoke)
+			r.Get("/invitations", ih.ListIncoming)
+			r.Patch("/invitations/{inv_id}", ih.Decide)
+
+			// Direct messages
+			r.Get("/conversations", ch.List)
+			r.Post("/conversations", ch.Send)
+			r.Get("/conversations/{conv_id}/messages", ch.GetMessages)
+			r.Post("/conversations/{conv_id}/read", ch.MarkRead)
+
 			r.Post("/workspaces/{ws_id}/install-tokens", wh.IssueInstallToken)
 			r.Get("/workspaces/{ws_id}/runtimes", wh.ListRuntimes)
 			r.Get("/workspaces/{ws_id}/agents", agh.List)

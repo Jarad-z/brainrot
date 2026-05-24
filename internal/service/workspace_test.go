@@ -90,55 +90,6 @@ func TestWorkspace_ListMembers(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrForbidden)
 }
 
-func TestWorkspace_InviteByEmail_ExistingUserAddedAsMember(t *testing.T) {
-	pool := testdb.Start(t)
-	q := dbgen.New(pool)
-	auth := service.NewAuth(pool, q)
-	ws := service.NewWorkspace(pool, q)
-	ctx := context.Background()
-
-	owner, _ := auth.Register(ctx, "inv-o@x", "O", "pwpw1234")
-	target, _ := auth.Register(ctx, "inv-t@x", "T", "pwpw1234")
-	w, _ := ws.Create(ctx, owner.ID, "W", "inv")
-
-	require.NoError(t, ws.InviteByEmail(ctx, w.ID, owner.ID, "inv-t@x", service.RoleEditor))
-
-	role, err := ws.RoleFor(ctx, w.ID, target.ID)
-	require.NoError(t, err)
-	require.Equal(t, service.RoleEditor, role)
-}
-
-func TestWorkspace_InviteByEmail_UnknownEmailReturnsNotFound(t *testing.T) {
-	pool := testdb.Start(t)
-	q := dbgen.New(pool)
-	auth := service.NewAuth(pool, q)
-	ws := service.NewWorkspace(pool, q)
-	ctx := context.Background()
-
-	owner, _ := auth.Register(ctx, "inv-o2@x", "O", "pwpw1234")
-	w, _ := ws.Create(ctx, owner.ID, "W", "inv2")
-
-	err := ws.InviteByEmail(ctx, w.ID, owner.ID, "ghost@nowhere", service.RoleEditor)
-	require.ErrorIs(t, err, service.ErrUserNotFound)
-}
-
-func TestWorkspace_InviteByEmail_NonOwnerForbidden(t *testing.T) {
-	pool := testdb.Start(t)
-	q := dbgen.New(pool)
-	auth := service.NewAuth(pool, q)
-	ws := service.NewWorkspace(pool, q)
-	ctx := context.Background()
-
-	owner, _ := auth.Register(ctx, "inv-o3@x", "O", "pwpw1234")
-	editor, _ := auth.Register(ctx, "inv-e3@x", "E", "pwpw1234")
-	_, _ = auth.Register(ctx, "inv-t3@x", "T", "pwpw1234")
-	w, _ := ws.Create(ctx, owner.ID, "W", "inv3")
-	require.NoError(t, ws.AddMember(ctx, w.ID, owner.ID, editor.ID, service.RoleEditor))
-
-	err := ws.InviteByEmail(ctx, w.ID, editor.ID, "inv-t3@x", service.RoleEditor)
-	require.ErrorIs(t, err, service.ErrForbidden)
-}
-
 func TestWorkspace_Update_NameAndSlug(t *testing.T) {
 	pool := testdb.Start(t)
 	q := dbgen.New(pool)

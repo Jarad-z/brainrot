@@ -29,5 +29,11 @@ func (h *BrowserWSHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	// which would kill the WebSocket pumps. The pumps watch their own conn
 	// for close instead.
 	c := realtime.NewClient(user.ID, conn, h.Hub)
+	// Auto-subscribe to the user's personal event scope (DM, friend, invitation).
+	// Other scopes (workspace/project/task) remain client-driven.
+	if err := h.Hub.Subscribe(c, realtime.Scope{Name: realtime.ScopeUser, ID: user.ID}); err != nil {
+		_ = conn.Close()
+		return
+	}
 	go c.Run(context.Background())
 }

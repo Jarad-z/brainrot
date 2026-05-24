@@ -34,12 +34,16 @@ type Querier interface {
 	CreateTaskCard(ctx context.Context, arg CreateTaskCardParams) (TaskCard, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (AppUser, error)
 	CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams) (Workspace, error)
+	CreateWorkspaceInvitation(ctx context.Context, arg CreateWorkspaceInvitationParams) (WorkspaceInvitation, error)
 	DecideApproval(ctx context.Context, arg DecideApprovalParams) (ApprovalRequest, error)
 	DeleteAsset(ctx context.Context, id uuid.UUID) error
 	DeleteExpiredSessions(ctx context.Context) error
+	DeleteInvitationsBetweenUsers(ctx context.Context, arg DeleteInvitationsBetweenUsersParams) error
 	DeleteMember(ctx context.Context, arg DeleteMemberParams) error
+	DeleteRelationship(ctx context.Context, arg DeleteRelationshipParams) error
 	DeleteSession(ctx context.Context, tokenHash string) error
 	DeleteTaskCard(ctx context.Context, id uuid.UUID) error
+	DeleteWorkspaceInvitation(ctx context.Context, id uuid.UUID) error
 	EnqueueTask(ctx context.Context, arg EnqueueTaskParams) (AgentTaskQueue, error)
 	FinishRun(ctx context.Context, arg FinishRunParams) error
 	// Returns the (workspace, user)'s active runtime if it exists. Used by
@@ -50,9 +54,13 @@ type Querier interface {
 	GetApproval(ctx context.Context, id uuid.UUID) (ApprovalRequest, error)
 	GetArtifact(ctx context.Context, id uuid.UUID) (Artifact, error)
 	GetAsset(ctx context.Context, id uuid.UUID) (Asset, error)
+	GetConversation(ctx context.Context, id uuid.UUID) (Conversation, error)
 	GetMemberRole(ctx context.Context, arg GetMemberRoleParams) (string, error)
 	GetMessage(ctx context.Context, id uuid.UUID) (Message, error)
+	GetMessagesBefore(ctx context.Context, arg GetMessagesBeforeParams) ([]DirectMessage, error)
+	GetOrCreateConversation(ctx context.Context, arg GetOrCreateConversationParams) (Conversation, error)
 	GetProject(ctx context.Context, id uuid.UUID) (Project, error)
+	GetRelationship(ctx context.Context, arg GetRelationshipParams) (UserRelationship, error)
 	GetRun(ctx context.Context, id uuid.UUID) (AgentTaskQueue, error)
 	GetRuntime(ctx context.Context, id uuid.UUID) (AgentRuntime, error)
 	GetRuntimeWithSecret(ctx context.Context, id uuid.UUID) (GetRuntimeWithSecretRow, error)
@@ -60,10 +68,12 @@ type Querier interface {
 	GetTaskCard(ctx context.Context, id uuid.UUID) (TaskCard, error)
 	GetUserByEmail(ctx context.Context, email string) (AppUser, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (AppUser, error)
+	GetWorkspaceInvitation(ctx context.Context, id uuid.UUID) (WorkspaceInvitation, error)
 	GetWorkspaceWithRole(ctx context.Context, arg GetWorkspaceWithRoleParams) (GetWorkspaceWithRoleRow, error)
 	InsertAgentMessage(ctx context.Context, arg InsertAgentMessageParams) (Message, error)
 	InsertArtifact(ctx context.Context, arg InsertArtifactParams) (Artifact, error)
 	InsertAsset(ctx context.Context, arg InsertAssetParams) (Asset, error)
+	InsertDirectMessage(ctx context.Context, arg InsertDirectMessageParams) (DirectMessage, error)
 	InsertSystemMessage(ctx context.Context, arg InsertSystemMessageParams) (Message, error)
 	InsertUserMessage(ctx context.Context, arg InsertUserMessageParams) (Message, error)
 	ListAgentsByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]Agent, error)
@@ -72,6 +82,11 @@ type Querier interface {
 	ListArtifactsByCard(ctx context.Context, arg ListArtifactsByCardParams) ([]Artifact, error)
 	ListArtifactsByProject(ctx context.Context, arg ListArtifactsByProjectParams) ([]Artifact, error)
 	ListAssetsByProject(ctx context.Context, projectID uuid.UUID) ([]Asset, error)
+	ListBlockedByMe(ctx context.Context, dollar_1 uuid.UUID) ([]ListBlockedByMeRow, error)
+	ListConversationsForUser(ctx context.Context, dollar_1 uuid.UUID) ([]ListConversationsForUserRow, error)
+	ListFriends(ctx context.Context, dollar_1 uuid.UUID) ([]ListFriendsRow, error)
+	ListIncomingInvitations(ctx context.Context, inviteeUserID uuid.UUID) ([]ListIncomingInvitationsRow, error)
+	ListIncomingPendingRequests(ctx context.Context, dollar_1 uuid.UUID) ([]ListIncomingPendingRequestsRow, error)
 	ListMembers(ctx context.Context, workspaceID uuid.UUID) ([]ListMembersRow, error)
 	ListMessagesByCard(ctx context.Context, taskCardID uuid.UUID) ([]Message, error)
 	ListMessagesByCardPaged(ctx context.Context, arg ListMessagesByCardPagedParams) ([]Message, error)
@@ -80,6 +95,7 @@ type Querier interface {
 	ListRunsByCard(ctx context.Context, taskCardID uuid.UUID) ([]AgentTaskQueue, error)
 	ListRuntimesByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]AgentRuntime, error)
 	ListTaskCardsByProject(ctx context.Context, projectID uuid.UUID) ([]ListTaskCardsByProjectRow, error)
+	ListWorkspaceInvitations(ctx context.Context, workspaceID uuid.UUID) ([]ListWorkspaceInvitationsRow, error)
 	ListWorkspacesForUser(ctx context.Context, userID uuid.UUID) ([]Workspace, error)
 	MarkMessageQueued(ctx context.Context, id uuid.UUID) error
 	// Flips online=false on runtimes whose last heartbeat is older than 60s.
@@ -105,18 +121,23 @@ type Querier interface {
 	ReplaceRuntimeSecret(ctx context.Context, arg ReplaceRuntimeSecretParams) (AgentRuntime, error)
 	RevokeRuntime(ctx context.Context, id uuid.UUID) error
 	SetArtifactExcluded(ctx context.Context, arg SetArtifactExcludedParams) error
+	SetRelationshipAccepted(ctx context.Context, arg SetRelationshipAcceptedParams) error
 	SetRunAwaitingApproval(ctx context.Context, id uuid.UUID) error
 	SetRunRunning(ctx context.Context, id uuid.UUID) error
 	SetRunRunningFromApproval(ctx context.Context, id uuid.UUID) error
 	SetRuntimeOnline(ctx context.Context, arg SetRuntimeOnlineParams) error
 	SweepStaleRuns(ctx context.Context) ([]SweepStaleRunsRow, error)
 	TimeoutExpiredApprovals(ctx context.Context) ([]TimeoutExpiredApprovalsRow, error)
+	TouchConversationLastMessageAt(ctx context.Context, id uuid.UUID) error
 	UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent, error)
 	UpdateMemberRole(ctx context.Context, arg UpdateMemberRoleParams) error
 	UpdateRuntimeHeartbeat(ctx context.Context, arg UpdateRuntimeHeartbeatParams) error
 	UpdateTaskCardMeta(ctx context.Context, arg UpdateTaskCardMetaParams) error
 	UpdateTaskCardStatus(ctx context.Context, arg UpdateTaskCardStatusParams) error
 	UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams) (Workspace, error)
+	UpsertBlockRelationship(ctx context.Context, arg UpsertBlockRelationshipParams) error
+	UpsertPendingRelationship(ctx context.Context, arg UpsertPendingRelationshipParams) error
+	UpsertReadState(ctx context.Context, arg UpsertReadStateParams) error
 }
 
 var _ Querier = (*Queries)(nil)

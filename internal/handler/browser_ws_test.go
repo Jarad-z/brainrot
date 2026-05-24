@@ -97,3 +97,74 @@ func TestBrowserWS_SubscribeReceivesScopedEvent(t *testing.T) {
 	require.Contains(t, string(data), "message.appended")
 	require.Contains(t, string(data), taskID.String())
 }
+
+func TestBrowserWS_AutoUserScope(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	authS := service.NewAuth(pool, q)
+
+	hub := realtime.NewHub()
+
+	r := chi.NewRouter()
+	bws := &handler.BrowserWSHandler{Hub: hub}
+	ah := &handler.AuthHandler{Svc: authS}
+	r.Route("/api/v1", func(r chi.Router) {
+		r.Post("/auth/register", ah.Register)
+		r.Post("/auth/login", ah.Login)
+	})
+	r.Route("/ws", func(r chi.Router) {
+		r.Use(middleware.RequireSession(authS))
+		r.Get("/", bws.Serve)
+	})
+
+	s := httptest.NewServer(r)
+	defer s.Close()
+	c := http.Client{}
+
+	regBody, _ := json.Marshal(map[string]string{"email": "ws-auto@x", "name": "WA", "password": "abcdefgh"})
+	resp, err := c.Post(s.URL+"/api/v1/auth/register", "application/json", bytes.NewReader(regBody))
+	require.NoError(t, err)
+	var registered struct {
+		ID uuid.UUID `json:"id"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&registered))
+	resp.Body.Close()
+	require.NotEqual(t, uuid.Nil, registered.ID)
+
+	loginBody, _ := json.Marshal(map[string]string{"email": "ws-auto@x", "password": "abcdefgh"})
+	resp, err = c.Post(s.URL+"/api/v1/auth/login", "application/json", bytes.NewReader(loginBody))
+	require.NoError(t, err)
+	cookies := resp.Cookies()
+	resp.Body.Close()
+
+	u, _ := url.Parse(s.URL)
+	wsURL := "ws://" + u.Host + "/ws/"
+	hh := http.Header{}
+	for _, ck := range cookies {
+		hh.Add("Cookie", ck.String())
+	}
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, hh)
+	require.NoError(t, err)
+	defer conn.Close()
+
+	// Give the server a moment to register and auto-subscribe the client.
+	time.Sleep(100 * time.Millisecond)
+
+	// NOTE: we deliberately do NOT send a subscribe frame. The whole point
+	// of this test is that the server auto-subscribes the connection to
+	// Scope{Name: ScopeUser, ID: userID}.
+	hub.Broadcast(events.Event{
+		Type:    "test.ping",
+		Scope:   realtime.ScopeUser,
+		ID:      registered.ID,
+		Payload: map[string]any{"hi": "there"},
+	})
+
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var ev events.Event
+	require.NoError(t, conn.ReadJSON(&ev))
+	require.Equal(t, "test.ping", ev.Type)
+	require.Equal(t, realtime.ScopeUser, ev.Scope)
+	require.Equal(t, registered.ID, ev.ID)
+	require.Equal(t, "there", ev.Payload["hi"])
+}
