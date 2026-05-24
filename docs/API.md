@@ -2,6 +2,8 @@
 
 > **Breaking change (2026-05-23):** `POST /api/v1/workspaces/{ws_id}/invitations` body changed from `{email, role}` to `{invitee_user_id, role}`. Inviting a user now requires accepted friendship — see the new "Friends" and "Workspace Invitations (v2)" sections below.
 
+> **Breaking change (2026-05-24):** `GET /api/v1/workspaces/{ws_id}/agents` now returns `AgentRefView[]` (a strict superset of the old `AgentView`) so own agents and installed marketplace agents share one list. New fields: `effective_handle`, `is_installed`, `install_id?`, `publisher_workspace_id`. The response's `workspace_id` is the *viewing* workspace, not the publisher's. See the new "Agent Marketplace" section below.
+
 供前端 coding agent 使用的 HTTP + WebSocket 接口手册。所有路径以 server 监听地址为基（默认 `http://localhost:8080`）。
 
 ## 总览
@@ -1001,3 +1003,76 @@ All events delivered on the `user` scope (auto-subscribed on WS connect):
 | `dm.read` | `{conversation_id, last_read_at}` |
 
 Block and unblock do NOT emit events — silent by design.
+
+## Agent Marketplace
+
+Cross-workspace agent sharing. A user publishes an agent from their own workspace; other workspace owners/editors browse the marketplace and "install" the agent into their workspace. Installed agents are @-callable in the target workspace; the task runs on the publisher's daemon (publisher pays Claude OAuth cost, provides compute).
+
+### PATCH /api/v1/agents/{agent_id}/publish
+
+Publish own agent to marketplace. Caller must be the agent owner (runtime.user_id == caller).
+
+**Request body:** `{"description": "Strict code reviewer"}` — description is optional; if omitted, the agent's existing description is kept.
+**Success (204).**
+**Errors:** 403 `forbidden` (not the agent owner).
+
+### PATCH /api/v1/agents/{agent_id}/unpublish
+
+Hide own agent from marketplace search. Existing installs remain functional. Caller must be the agent owner.
+
+**Success (204).** Errors: 403 `forbidden`.
+
+### GET /api/v1/marketplace/agents
+
+Browse public agents. Open to any logged-in user.
+
+**Query params:**
+- `q` (optional) — case-insensitive substring match against handle/name/description
+- `limit` (default 20, max 100)
+- `offset` (default 0)
+
+**Success (200):** `PublicAgentView[]` — `{id, handle, name, avatar_url?, description, published_at?, install_count, publisher_id, publisher_name, publisher_avatar_url?}`. Notably **does not** expose `instructions`, `mcp_config`, `custom_env`, etc. — publisher's IP stays with the publisher.
+
+### GET /api/v1/marketplace/agents/{agent_id}
+
+Public agent detail. Returns same shape as Search row.
+**Errors:** 404 `not_found` (private or archived).
+
+### POST /api/v1/workspaces/{ws_id}/agent-installs
+
+Install a public marketplace agent into a workspace. Caller must be owner/editor on the target workspace.
+
+**Request body:** `{"source_agent_id": "<uuid>", "alias_handle": "my-reviewer"}` — `alias_handle` is optional. If null, the source agent's handle is used in the target workspace.
+**Success (204).**
+**Errors:**
+- 403 `forbidden` (caller not owner/editor of target ws)
+- 403 `not_public` (source agent not published)
+- 409 `handle_conflict` (alias collides with own agent handle or existing install alias in target ws)
+- 409 `already_installed` (this source agent already installed in this ws)
+
+**WS event:** `agent.installed` to `ScopeWorkspace(target)`.
+
+### GET /api/v1/workspaces/{ws_id}/agent-installs
+
+List installed marketplace agents in a workspace. Any ws member.
+**Success (200):** `InstallView[]` — `{id, workspace_id, source_agent_id, source_handle, source_name, source_avatar_url?, source_description, effective_handle, alias_handle?, publisher_id, publisher_name, installed_at}`.
+
+### DELETE /api/v1/workspaces/{ws_id}/agent-installs/{install_id}
+
+Uninstall. Caller must be owner/editor of `install.workspace_id`.
+**Success (204).** Errors: 404 `not_found`, 403 `forbidden`.
+**WS event:** `agent.uninstalled` to `ScopeWorkspace(install.workspace_id)`.
+
+### GET /api/v1/workspaces/{ws_id}/agents (changed shape)
+
+This existing endpoint now returns `AgentRefView[]` — a strict superset of the old `AgentView`. New fields:
+- `effective_handle` (string) — the handle to use in @-mentions in this workspace (= alias for installs, = handle for own agents)
+- `is_installed` (bool) — `true` if from marketplace, `false` if own
+- `install_id` (uuid, only when installed)
+- `publisher_workspace_id` (uuid) — the publisher's home workspace (= `workspace_id` for own agents)
+
+The old `workspace_id` field on the response is set to the *viewing* workspace, not the publisher's, so the frontend can treat the list as "agents in current ws" uniformly.
+
+### Cross-workspace task execution
+
+When a user in wsB @-mentions an installed agent (`agent.runtime_id` points to publisher Alice in wsA), the `agent_task_queue` row is created with `runtime_id = alice's runtime`, `workspace_id = wsB`. Alice's daemon claims the task by runtime_id (workspace-agnostic), runs Claude CLI in her local workdir (path includes `<wsB-short>_` prefix to avoid collisions with her own wsA tasks), and streams the result back via the standard `POST /api/daemon/runs/{run_id}/messages` path. The viewing workspace wsB sees the message live via task scope WS broadcast.
