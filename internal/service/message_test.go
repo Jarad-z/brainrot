@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/zhangtema/brainrot/internal/events"
 	"github.com/zhangtema/brainrot/internal/service"
 	"github.com/zhangtema/brainrot/internal/testdb"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
@@ -50,6 +51,102 @@ func TestMessage_TwoMentionsCardSerialize_SecondMarkedQueued(t *testing.T) {
 	var meta map[string]any
 	require.NoError(t, json.Unmarshal(m2.Metadata, &meta))
 	require.Equal(t, true, meta["queued"])
+}
+
+// Proves the marketplace path: Bob in wsB can @-mention an agent that Alice
+// published from wsA after Bob installs it. The enqueued run must route to
+// Alice's runtime (the publisher's runtime, preserved on agent_install via FK
+// to the source agent whose runtime_id is unchanged).
+func TestMessage_AppendUser_AllowsInstalledAgent(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	bus := events.NewBus()
+	wsS := service.NewWorkspace(pool, q)
+	agS := service.NewAgent(pool, q, wsS)
+	mpS := service.NewMarketplace(pool, q, bus, wsS, agS)
+	pjS := service.NewProject(pool, q, wsS)
+	tkS := service.NewTask(pool, q, wsS, pjS).WithBus(bus)
+	msgS := service.NewMessage(pool, q, wsS, agS).WithBus(bus)
+
+	alice := testdb.MakeUser(t, ctx, pool, "alice@x.com", "Alice")
+	bob := testdb.MakeUser(t, ctx, pool, "bob@x.com", "Bob")
+	wsA, err := wsS.Create(ctx, alice, "Alice WS", "alice-ws")
+	require.NoError(t, err)
+	wsB, err := wsS.Create(ctx, bob, "Bob WS", "bob-ws")
+	require.NoError(t, err)
+	runtimeA := testdb.MakeRuntime(t, ctx, pool, wsA.ID, alice, "alice-host")
+	_ = testdb.MakeRuntime(t, ctx, pool, wsB.ID, bob, "bob-host")
+
+	// Alice creates + publishes "reviewer"
+	aliceAgent, err := agS.Create(ctx, alice, service.AgentInput{
+		WorkspaceID:  wsA.ID,
+		RuntimeID:    runtimeA,
+		Handle:       "reviewer",
+		Name:         "Reviewer",
+		Instructions: "review code",
+	})
+	require.NoError(t, err)
+	require.NoError(t, mpS.PublishAgent(ctx, aliceAgent.ID, alice, nil))
+
+	// Bob installs Alice's agent into wsB (no alias)
+	require.NoError(t, mpS.InstallAgent(ctx, aliceAgent.ID, wsB.ID, nil, bob))
+
+	// Bob creates a project + task in wsB
+	pjB, err := pjS.Create(ctx, bob, wsB.ID, "P", "")
+	require.NoError(t, err)
+	cardB, err := tkS.Create(ctx, bob, pjB.ID, "T", "", 0)
+	require.NoError(t, err)
+
+	// Bob @-mentions Alice's agent (by source agent ID) — must be allowed and
+	// must enqueue on Alice's runtime.
+	_, runs, err := msgS.AppendUser(ctx, bob, cardB.ID, "hi @reviewer", []string{aliceAgent.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, runs, 1, "expected 1 enqueued run for installed agent mention")
+	require.Equal(t, runtimeA, runs[0].RuntimeID, "enqueue must route to publisher's runtime")
+	require.Equal(t, aliceAgent.ID, runs[0].AgentID, "enqueue must carry source agent ID")
+}
+
+// Negative sibling: Bob @-mentions an agent from wsA that he has NOT installed.
+// Validation must reject (silently drop, no enqueue), proving ListAvailableAgents
+// is actually the gate, not just a no-op.
+func TestMessage_AppendUser_RejectsForeignAgentWithoutInstall(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	bus := events.NewBus()
+	wsS := service.NewWorkspace(pool, q)
+	agS := service.NewAgent(pool, q, wsS)
+	mpS := service.NewMarketplace(pool, q, bus, wsS, agS)
+	pjS := service.NewProject(pool, q, wsS)
+	tkS := service.NewTask(pool, q, wsS, pjS).WithBus(bus)
+	msgS := service.NewMessage(pool, q, wsS, agS).WithBus(bus)
+
+	alice := testdb.MakeUser(t, ctx, pool, "alice@x.com", "Alice")
+	bob := testdb.MakeUser(t, ctx, pool, "bob@x.com", "Bob")
+	wsA, err := wsS.Create(ctx, alice, "Alice WS", "alice-ws")
+	require.NoError(t, err)
+	wsB, err := wsS.Create(ctx, bob, "Bob WS", "bob-ws")
+	require.NoError(t, err)
+	runtimeA := testdb.MakeRuntime(t, ctx, pool, wsA.ID, alice, "alice-host")
+	_ = testdb.MakeRuntime(t, ctx, pool, wsB.ID, bob, "bob-host")
+
+	// Alice publishes but Bob does NOT install.
+	aliceAgent, err := agS.Create(ctx, alice, service.AgentInput{
+		WorkspaceID: wsA.ID, RuntimeID: runtimeA, Handle: "reviewer", Name: "Reviewer",
+		Instructions: "review code",
+	})
+	require.NoError(t, err)
+	require.NoError(t, mpS.PublishAgent(ctx, aliceAgent.ID, alice, nil))
+
+	pjB, err := pjS.Create(ctx, bob, wsB.ID, "P", "")
+	require.NoError(t, err)
+	cardB, err := tkS.Create(ctx, bob, pjB.ID, "T", "", 0)
+	require.NoError(t, err)
+
+	_, runs, err := msgS.AppendUser(ctx, bob, cardB.ID, "@reviewer hi", []string{aliceAgent.ID.String()})
+	require.NoError(t, err, "AppendUser must succeed (message persists) but drop the mention silently")
+	require.Empty(t, runs, "foreign uninstalled agent must NOT be enqueued")
 }
 
 func TestMessage_NoMentionsJustInserts(t *testing.T) {

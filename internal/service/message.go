@@ -79,6 +79,24 @@ func (s *Message) AppendUser(ctx context.Context, caller, cardID uuid.UUID, text
 	}
 
 	// Validate mentions up front so we can persist the canonical list in content.
+	// Allowed set = own workspace agents + installed marketplace agents (via
+	// ListAvailableAgents). For installed agents, Agent.RuntimeID points at the
+	// publisher's runtime, so EnqueueTask below routes correctly cross-workspace.
+	//
+	// Read happens outside the tx (a.q, not qtx) — agent metadata only, no
+	// consistency issue with the message insert. Same pattern as
+	// friend.go::AcceptRequest reading relationship status before opening tx.
+	// Caller is already verified as RoleOwner/Editor of proj.WorkspaceID above,
+	// which satisfies ListAvailableAgents' ws-member RBAC check.
+	available, err := s.ag.ListAvailableAgents(ctx, proj.WorkspaceID, caller)
+	if err != nil {
+		return dbgen.Message{}, nil, err
+	}
+	allowedByID := make(map[uuid.UUID]dbgen.Agent, len(available))
+	for _, r := range available {
+		allowedByID[r.Agent.ID] = r.Agent
+	}
+
 	type validated struct {
 		id    uuid.UUID
 		agent dbgen.Agent
@@ -90,12 +108,9 @@ func (s *Message) AppendUser(ctx context.Context, caller, cardID uuid.UUID, text
 		if err != nil {
 			continue
 		}
-		ag, err := qtx.GetAgent(ctx, agID)
-		if err != nil {
-			continue
-		}
-		if ag.WorkspaceID != proj.WorkspaceID {
-			continue
+		ag, ok := allowedByID[agID]
+		if !ok {
+			continue // not own, not installed in this ws → reject
 		}
 		vlist = append(vlist, validated{id: agID, agent: ag})
 		validatedIDs = append(validatedIDs, agID.String())
