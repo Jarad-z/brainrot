@@ -30,6 +30,7 @@ type Deps struct {
 	Friend              *service.Friend
 	Conversation        *service.Conversation
 	WorkspaceInvitation *service.WorkspaceInvitation
+	Marketplace         *service.Marketplace
 	BrowserHub          *realtime.Hub
 	DaemonHub           *daemonws.Hub
 	OnCancelRun         func(runtimeID, runID uuid.UUID)
