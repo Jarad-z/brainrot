@@ -330,3 +330,63 @@ func (a *Agent) Archive(ctx context.Context, agentID, caller uuid.UUID) error {
 
 // _ keeps pgtype imported even if unused after refactors.
 var _ = pgtype.Text{}
+
+// AgentRef abstracts "an agent callable in this workspace" — either owned by
+// the workspace (IsInstalled=false) or installed from marketplace
+// (IsInstalled=true). Either way Agent is the publisher's real DB row, so
+// runtime/instructions/etc. are always the canonical source; only the handle
+// can be rewritten by the install's alias.
+type AgentRef struct {
+	Agent           dbgen.Agent
+	EffectiveHandle string
+	IsInstalled     bool
+	InstallID       *uuid.UUID
+}
+
+// ListAvailableAgents returns every agent that can be @-mentioned in wsID:
+// the workspace's own (non-archived) agents plus any marketplace installs,
+// with alias handles resolved. Caller must be a workspace member (any role).
+//
+// Installed agents whose source has been archived are filtered out — keeps
+// the @-completion list honest even when a publisher archives upstream.
+func (a *Agent) ListAvailableAgents(ctx context.Context, wsID, callerID uuid.UUID) ([]AgentRef, error) {
+	if err := a.ws.requireRole(ctx, wsID, callerID, RoleOwner, RoleEditor, RoleViewer); err != nil {
+		return nil, err
+	}
+	own, err := a.q.ListAgentsByWorkspace(ctx, wsID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AgentRef, 0, len(own))
+	for _, ag := range own {
+		out = append(out, AgentRef{
+			Agent: ag, EffectiveHandle: ag.Handle, IsInstalled: false,
+		})
+	}
+	installs, err := a.q.ListInstallsByWorkspace(ctx, wsID)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range installs {
+		if r.SourceArchived {
+			continue
+		}
+		// We need the FULL Agent row (instructions, custom_env, mcp_config,
+		// etc.) for the dispatcher to run against the publisher's runtime —
+		// the install row carries only display fields. Re-fetch per install;
+		// N is small (a workspace can have at most ~dozens of installs).
+		full, ferr := a.q.GetAgent(ctx, r.SourceAgentID)
+		if ferr != nil {
+			continue // tolerate race / missing source
+		}
+		eff := full.Handle
+		if r.AliasHandle.Valid {
+			eff = r.AliasHandle.String
+		}
+		instID := r.ID
+		out = append(out, AgentRef{
+			Agent: full, EffectiveHandle: eff, IsInstalled: true, InstallID: &instID,
+		})
+	}
+	return out, nil
+}

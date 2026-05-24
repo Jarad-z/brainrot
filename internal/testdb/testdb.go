@@ -92,3 +92,19 @@ func MakeUser(t *testing.T, ctx context.Context, pool *pgxpool.Pool, email, name
 	require.NoError(t, err)
 	return id
 }
+
+// MakeRuntime registers a minimal active runtime for (wsID, userID) so that
+// agent rows have a runtime to attach to. Placeholder host/os/arch/secret_hash
+// are used; do not use in tests that exercise daemon registration flow.
+func MakeRuntime(t *testing.T, ctx context.Context, pool *pgxpool.Pool, wsID, userID uuid.UUID, name string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	err := pool.QueryRow(ctx, `
+		INSERT INTO agent_runtime (workspace_id, user_id, name, host, os, arch, secret_hash, capacity)
+		VALUES ($1, $2, $3, 'test-host', 'linux', 'amd64', 'x', 4)
+		RETURNING id`,
+		wsID, userID, name,
+	).Scan(&id)
+	require.NoError(t, err)
+	return id
+}
