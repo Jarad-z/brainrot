@@ -45,6 +45,12 @@ func toServiceSkills(in []skillReq) []service.SkillInput {
 	return out
 }
 
+// List returns every agent callable in the workspace — both the workspace's
+// own agents and any marketplace installs (with alias handles resolved). The
+// response shape (AgentRefView) is a superset of the pre-marketplace AgentView:
+// existing consumers continue to read id/handle/name/runtime_id/etc. as before,
+// while marketplace-aware consumers read is_installed/effective_handle/install_id
+// to render the own-vs-installed distinction.
 func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
 	wsID, err := uuid.Parse(chi.URLParam(r, "ws_id"))
 	if err != nil {
@@ -52,7 +58,7 @@ func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller := middleware.MustUserID(r.Context())
-	agents, err := h.Svc.ListByWorkspace(r.Context(), wsID, caller)
+	refs, err := h.Svc.ListAvailableAgents(r.Context(), wsID, caller)
 	if err != nil {
 		code := http.StatusInternalServerError
 		if errors.Is(err, service.ErrForbidden) {
@@ -61,7 +67,7 @@ func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), code)
 		return
 	}
-	writeJSON(w, http.StatusOK, toAgentViews(agents))
+	writeJSON(w, http.StatusOK, toAgentRefViews(refs, wsID))
 }
 
 func (h *AgentHandler) Archive(w http.ResponseWriter, r *http.Request) {

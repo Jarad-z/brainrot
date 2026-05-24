@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/zhangtema/brainrot/internal/service"
 	"github.com/zhangtema/brainrot/internal/wire"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
@@ -39,8 +40,30 @@ type AgentView struct {
 	McpConfig         map[string]any    `json:"mcp_config"`
 	Skills            []skillView       `json:"skills"`
 	Archived          bool              `json:"archived"`
+	Visibility        string            `json:"visibility"`
 	CreatedAt         time.Time         `json:"created_at"`
 	UpdatedAt         time.Time         `json:"updated_at"`
+}
+
+// AgentRefView extends AgentView with marketplace-install metadata for the
+// in-workspace agent list (own + installed). On the wire the marketplace
+// fields are siblings of the agent fields — the embedded AgentView is
+// flattened by json's anonymous-field promotion. Fields:
+//   - effective_handle: COALESCE(install.alias_handle, agent.handle); what
+//     gets @-mentioned in this workspace.
+//   - is_installed:     false for own agents, true for marketplace installs.
+//   - install_id:       set only when is_installed=true; null otherwise.
+//
+// We also override WorkspaceID with the *workspace this row is being viewed
+// from* (the install target) rather than the publisher's workspace, so the
+// frontend doesn't need a special-case to know "is this agent ours in the
+// current ws?". For own agents the two are identical anyway.
+type AgentRefView struct {
+	AgentView
+	EffectiveHandle    string     `json:"effective_handle"`
+	IsInstalled        bool       `json:"is_installed"`
+	InstallID          *uuid.UUID `json:"install_id,omitempty"`
+	PublisherWorkspaceID uuid.UUID `json:"publisher_workspace_id"`
 }
 
 type skillView struct {
@@ -64,6 +87,7 @@ func toAgentView(a dbgen.Agent) AgentView {
 		BackendType:       a.BackendType,
 		Model:             a.Model,
 		Archived:          a.Archived,
+		Visibility:        a.Visibility,
 		CreatedAt:         a.CreatedAt,
 		UpdatedAt:         a.UpdatedAt,
 	}
@@ -98,6 +122,35 @@ func toAgentViews(agents []dbgen.Agent) []AgentView {
 	out := make([]AgentView, 0, len(agents))
 	for _, a := range agents {
 		out = append(out, toAgentView(a))
+	}
+	return out
+}
+
+// toAgentRefView projects a service.AgentRef (own-or-installed) into the
+// wire view. wsID is the workspace this list is being viewed from — for
+// installs we rewrite WorkspaceID to wsID so the frontend can treat the
+// list as "agents in *this* workspace" without re-cross-referencing.
+// PublisherWorkspaceID preserves the original ownership so the UI can still
+// show provenance ("installed from <publisher>").
+func toAgentRefView(ref service.AgentRef, wsID uuid.UUID) AgentRefView {
+	av := toAgentView(ref.Agent)
+	publisherWS := ref.Agent.WorkspaceID
+	if ref.IsInstalled {
+		av.WorkspaceID = wsID
+	}
+	return AgentRefView{
+		AgentView:            av,
+		EffectiveHandle:      ref.EffectiveHandle,
+		IsInstalled:          ref.IsInstalled,
+		InstallID:            ref.InstallID,
+		PublisherWorkspaceID: publisherWS,
+	}
+}
+
+func toAgentRefViews(refs []service.AgentRef, wsID uuid.UUID) []AgentRefView {
+	out := make([]AgentRefView, 0, len(refs))
+	for _, r := range refs {
+		out = append(out, toAgentRefView(r, wsID))
 	}
 	return out
 }
