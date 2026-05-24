@@ -19,6 +19,7 @@ import (
 )
 
 func TestInvitations_InviteAndUnknown(t *testing.T) {
+	t.Skip("legacy InviteByEmail tests — replaced in Task 21 (new friend-gated invitation handler)")
 	pool := testdb.Start(t)
 	q := dbgen.New(pool)
 	authSvc := service.NewAuth(pool, q)

@@ -1,53 +1,21 @@
 package handler
 
 import (
-	"encoding/json"
-	"errors"
 	"net/http"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
-	"github.com/zhangtema/brainrot/internal/handler/middleware"
 	"github.com/zhangtema/brainrot/internal/service"
 )
 
+// InvitationHandler is being rewritten in Task 21 to use service.WorkspaceInvitation.
+// The legacy email-based invite (Workspace.InviteByEmail) was removed in Task 17;
+// this stub keeps the build green between Commit 1 (Task 17) and Commit 2 (Task 21).
+// After Commit 2 this whole file is replaced.
 type InvitationHandler struct {
 	Svc *service.Workspace
 }
 
-type inviteReq struct {
-	Email string `json:"email"`
-	Role  string `json:"role"`
-}
-
+// Invite is the legacy entry point. It now returns 410 Gone — the email-based
+// invite flow was replaced by the friend-gated WorkspaceInvitation service.
 func (h *InvitationHandler) Invite(w http.ResponseWriter, r *http.Request) {
-	wsID, err := uuid.Parse(chi.URLParam(r, "ws_id"))
-	if err != nil {
-		http.Error(w, "bad ws_id", http.StatusBadRequest)
-		return
-	}
-	var req inviteReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
-		return
-	}
-	if req.Email == "" {
-		http.Error(w, "email required", http.StatusBadRequest)
-		return
-	}
-	caller := middleware.MustUserID(r.Context())
-	if err := h.Svc.InviteByEmail(r.Context(), wsID, caller, req.Email, req.Role); err != nil {
-		switch {
-		case errors.Is(err, service.ErrForbidden):
-			http.Error(w, err.Error(), http.StatusForbidden)
-		case errors.Is(err, service.ErrUserNotFound):
-			http.Error(w, err.Error(), http.StatusNotFound)
-		case errors.Is(err, service.ErrAlreadyMember):
-			http.Error(w, err.Error(), http.StatusConflict)
-		default:
-			http.Error(w, err.Error(), http.StatusBadRequest)
-		}
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	http.Error(w, "invitation flow superseded by v2 — see Task 21 commit", http.StatusGone)
 }
