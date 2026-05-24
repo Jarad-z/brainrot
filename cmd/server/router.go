@@ -68,6 +68,7 @@ func newRouter(d Deps) *chi.Mux {
 	fh := &handler.FriendHandler{Svc: d.Friend}
 	ch := &handler.ConversationHandler{Svc: d.Conversation}
 	ih := &handler.InvitationHandler{Svc: d.WorkspaceInvitation}
+	mph := &handler.MarketplaceHandler{Svc: d.Marketplace}
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Post("/auth/register", ah.Register)
@@ -137,6 +138,20 @@ func newRouter(d Deps) *chi.Mux {
 			r.Get("/tasks/{task_id}/approvals", gh.ListTaskApprovals)
 			r.Post("/projects/{project_id}/assets", asth.Upload)
 			r.Post("/approvals/{approval_id}/decide", aph.Decide)
+
+			// Agent marketplace
+			// Agent publish/unpublish (per-agent control)
+			r.Patch("/agents/{agent_id}/publish", mph.Publish)
+			r.Patch("/agents/{agent_id}/unpublish", mph.Unpublish)
+
+			// Marketplace browse (any logged-in user)
+			r.Get("/marketplace/agents", mph.Search)
+			r.Get("/marketplace/agents/{agent_id}", mph.Get)
+
+			// Per-workspace installs
+			r.Post("/workspaces/{ws_id}/agent-installs", mph.Install)
+			r.Get("/workspaces/{ws_id}/agent-installs", mph.ListInstalls)
+			r.Delete("/workspaces/{ws_id}/agent-installs/{install_id}", mph.Uninstall)
 		})
 	})
 
