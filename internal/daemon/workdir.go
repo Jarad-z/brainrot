@@ -13,9 +13,15 @@ import (
 
 // prepareWorkdir creates (or reuses) the per-(card, agent) workdir for this run.
 //
-// Path: <WorkdirRoot>/<cardShort>/<agentShort>/workdir
+// Path: <WorkdirRoot>/<wsShort>_<cardShort>/<agentShort>/workdir
 //
-// Same (card, agent) reuses the same directory across runs — this is required
+// The leading <wsShort>_ segment scopes the path to the originating workspace.
+// A marketplace publisher's daemon can receive task cards from many workspaces;
+// without the prefix, two different cards in different workspaces that happen
+// to share the first 8 hex chars of their UUIDs would collide on the same
+// directory. The prefix eliminates that risk entirely.
+//
+// Same (ws, card, agent) reuses the same directory across runs — this is required
 // for Claude CLI's --resume to find its session jsonl (which is keyed by HOME +
 // encoded-cwd, both of which must be stable across runs).
 //
@@ -35,10 +41,11 @@ import (
 //
 // ctx is observed during the lock-acquisition retry loop so daemon shutdown
 // doesn't block for the full retry window.
-func (d *Daemon) prepareWorkdir(ctx context.Context, runID, taskCardID, agentID uuid.UUID) (string, error) {
+func (d *Daemon) prepareWorkdir(ctx context.Context, runID, workspaceID, taskCardID, agentID uuid.UUID) (string, error) {
+	wsShort := workspaceID.String()[:8]
 	cardShort := taskCardID.String()[:8]
 	agentShort := agentID.String()[:8]
-	wd := filepath.Join(d.Cfg.WorkdirRoot, cardShort, agentShort, "workdir")
+	wd := filepath.Join(d.Cfg.WorkdirRoot, wsShort+"_"+cardShort, agentShort, "workdir")
 	if err := os.MkdirAll(wd, 0o755); err != nil {
 		return "", err
 	}
@@ -60,8 +67,8 @@ func (d *Daemon) prepareWorkdir(ctx context.Context, runID, taskCardID, agentID 
 			break
 		}
 		if time.Now().After(deadline) {
-			return "", fmt.Errorf("run %s: workdir busy for (card=%s, agent=%s) after %s: %w",
-				runID, cardShort, agentShort, lockTimeout, lockErr)
+			return "", fmt.Errorf("run %s: workdir busy for (ws=%s, card=%s, agent=%s) after %s: %w",
+				runID, wsShort, cardShort, agentShort, lockTimeout, lockErr)
 		}
 		select {
 		case <-ctx.Done():

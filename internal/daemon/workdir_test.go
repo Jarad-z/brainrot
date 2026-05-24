@@ -22,35 +22,38 @@ func newTestDaemon(t *testing.T) (*Daemon, string) {
 	return &Daemon{Cfg: Config{WorkdirRoot: root}}, root
 }
 
-func TestPrepareWorkdir_PathIsCardSlashAgent(t *testing.T) {
+func TestPrepareWorkdir_PathIsWsCardSlashAgent(t *testing.T) {
 	d, root := newTestDaemon(t)
 	runID := uuid.New()
+	wsID := uuid.New()
 	cardID := uuid.New()
 	agentID := uuid.New()
 
-	wd, err := d.prepareWorkdir(context.Background(), runID, cardID, agentID)
+	wd, err := d.prepareWorkdir(context.Background(), runID, wsID, cardID, agentID)
 	if err != nil {
 		t.Fatalf("prepareWorkdir: %v", err)
 	}
 	t.Cleanup(func() { releaseWorkdirLock(wd) })
 
+	wsShort := wsID.String()[:8]
 	cardShort := cardID.String()[:8]
 	agentShort := agentID.String()[:8]
-	want := filepath.Join(root, cardShort, agentShort, "workdir")
+	want := filepath.Join(root, wsShort+"_"+cardShort, agentShort, "workdir")
 	if wd != want {
 		t.Errorf("workdir path:\n got  %s\n want %s", wd, want)
 	}
-	if !strings.Contains(wd, cardShort) || !strings.Contains(wd, agentShort) {
-		t.Error("path must contain both card and agent shortIDs")
+	if !strings.Contains(wd, wsShort) || !strings.Contains(wd, cardShort) || !strings.Contains(wd, agentShort) {
+		t.Error("path must contain ws, card, and agent shortIDs")
 	}
 }
 
 func TestPrepareWorkdir_ReusesSameDirAcrossRuns(t *testing.T) {
 	d, _ := newTestDaemon(t)
+	wsID := uuid.New()
 	cardID := uuid.New()
 	agentID := uuid.New()
 
-	wd1, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
+	wd1, err := d.prepareWorkdir(context.Background(), uuid.New(), wsID, cardID, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +62,7 @@ func TestPrepareWorkdir_ReusesSameDirAcrossRuns(t *testing.T) {
 	}
 	releaseWorkdirLock(wd1)
 
-	wd2, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
+	wd2, err := d.prepareWorkdir(context.Background(), uuid.New(), wsID, cardID, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,15 +82,16 @@ func TestGC_RemovesOldCardAgentDirs(t *testing.T) {
 
 	oldTime := time.Now().Add(-2 * time.Hour)
 	for i := 0; i < 60; i++ {
+		ws := uuid.New().String()[:8]
 		card := uuid.New().String()[:8]
 		agent := uuid.New().String()[:8]
-		dir := filepath.Join(root, card, agent)
+		dir := filepath.Join(root, ws+"_"+card, agent)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		_ = os.Chtimes(dir, oldTime, oldTime)
 	}
-	recent := filepath.Join(root, "recentca", "recentag")
+	recent := filepath.Join(root, "recentws_recentca", "recentag")
 	if err := os.MkdirAll(recent, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -123,10 +127,11 @@ func TestGC_RemovesOldCardAgentDirs(t *testing.T) {
 
 func TestPrepareWorkdir_LockBlocksConcurrent(t *testing.T) {
 	d, _ := newTestDaemon(t)
+	wsID := uuid.New()
 	cardID := uuid.New()
 	agentID := uuid.New()
 
-	wd1, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
+	wd1, err := d.prepareWorkdir(context.Background(), uuid.New(), wsID, cardID, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +155,7 @@ func TestPrepareWorkdir_LockBlocksConcurrent(t *testing.T) {
 	var startOnce sync.Once
 	go func() {
 		startOnce.Do(func() { close(started) })
-		wd2, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
+		wd2, err := d.prepareWorkdir(context.Background(), uuid.New(), wsID, cardID, agentID)
 		done <- result{wd: wd2, err: err}
 	}()
 
@@ -185,10 +190,11 @@ func TestPrepareWorkdir_LockBlocksConcurrent(t *testing.T) {
 
 func TestPrepareWorkdir_LockRetryRespectsCtx(t *testing.T) {
 	d, _ := newTestDaemon(t)
+	wsID := uuid.New()
 	cardID := uuid.New()
 	agentID := uuid.New()
 
-	wd1, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
+	wd1, err := d.prepareWorkdir(context.Background(), uuid.New(), wsID, cardID, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +212,7 @@ func TestPrepareWorkdir_LockRetryRespectsCtx(t *testing.T) {
 	done := make(chan result, 1)
 	go func() {
 		t0 := time.Now()
-		_, err := d.prepareWorkdir(ctx, uuid.New(), cardID, agentID)
+		_, err := d.prepareWorkdir(ctx, uuid.New(), wsID, cardID, agentID)
 		done <- result{err: err, elapsed: time.Since(t0)}
 	}()
 
@@ -229,9 +235,10 @@ func TestPrepareWorkdir_LockRetryRespectsCtx(t *testing.T) {
 
 func TestScanNewFiles_OnlyDiffSinceSnapshot(t *testing.T) {
 	d, _ := newTestDaemon(t)
+	wsID := uuid.New()
 	cardID := uuid.New()
 	agentID := uuid.New()
-	wd, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
+	wd, err := d.prepareWorkdir(context.Background(), uuid.New(), wsID, cardID, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +282,7 @@ func TestScanNewFiles_OnlyDiffSinceSnapshot(t *testing.T) {
 
 func TestScanNewFiles_SkipsClaudeHomeAndDotFiles(t *testing.T) {
 	d, _ := newTestDaemon(t)
-	wd, err := d.prepareWorkdir(context.Background(), uuid.New(), uuid.New(), uuid.New())
+	wd, err := d.prepareWorkdir(context.Background(), uuid.New(), uuid.New(), uuid.New(), uuid.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,10 +337,11 @@ func TestScanNewFiles_SkipsClaudeHomeAndDotFiles(t *testing.T) {
 
 func TestPrepareWorkdir_InputsAlwaysFresh(t *testing.T) {
 	d, _ := newTestDaemon(t)
+	wsID := uuid.New()
 	cardID := uuid.New()
 	agentID := uuid.New()
 
-	wd1, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
+	wd1, err := d.prepareWorkdir(context.Background(), uuid.New(), wsID, cardID, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +351,7 @@ func TestPrepareWorkdir_InputsAlwaysFresh(t *testing.T) {
 	}
 	releaseWorkdirLock(wd1)
 
-	wd2, err := d.prepareWorkdir(context.Background(), uuid.New(), cardID, agentID)
+	wd2, err := d.prepareWorkdir(context.Background(), uuid.New(), wsID, cardID, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}

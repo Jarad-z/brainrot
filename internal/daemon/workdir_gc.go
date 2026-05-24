@@ -44,7 +44,7 @@ func (d *Daemon) gcOnce() {
 		mod  time.Time
 	}
 	var all []entry
-	// Layout: <root>/<cardShort>/<agentShort>/
+	// Layout: <root>/<wsShort>_<cardShort>/<agentShort>/
 	for _, c := range cards {
 		if !c.IsDir() {
 			continue
