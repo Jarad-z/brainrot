@@ -336,11 +336,20 @@ var _ = pgtype.Text{}
 // (IsInstalled=true). Either way Agent is the publisher's real DB row, so
 // runtime/instructions/etc. are always the canonical source; only the handle
 // can be rewritten by the install's alias.
+//
+// RuntimeOnline is hydrated at list time from the agent's runtime row so the
+// frontend can render presence without a second cross-workspace fetch. For
+// installed agents, the publisher's runtime lives in a different workspace and
+// is therefore invisible to the consumer's GET /workspaces/{wsId}/runtimes —
+// bundling presence here is the only way the consumer can know the upstream
+// daemon is up. On any error fetching the runtime row, defaults to false
+// (graceful: equivalent to "treat as offline").
 type AgentRef struct {
 	Agent           dbgen.Agent
 	EffectiveHandle string
 	IsInstalled     bool
 	InstallID       *uuid.UUID
+	RuntimeOnline   bool
 }
 
 // ListAvailableAgents returns every agent that can be @-mentioned in wsID:
@@ -357,10 +366,22 @@ func (a *Agent) ListAvailableAgents(ctx context.Context, wsID, callerID uuid.UUI
 	if err != nil {
 		return nil, err
 	}
+	// Single ws-scoped runtime fetch reused for every own agent — avoids N+1
+	// GetRuntime calls. Installs need per-agent GetRuntime since their runtimes
+	// live in other workspaces.
+	wsRuntimes, err := a.q.ListRuntimesByWorkspace(ctx, wsID)
+	if err != nil {
+		return nil, err
+	}
+	runtimeOnlineByID := make(map[uuid.UUID]bool, len(wsRuntimes))
+	for _, rt := range wsRuntimes {
+		runtimeOnlineByID[rt.ID] = rt.Online
+	}
 	out := make([]AgentRef, 0, len(own))
 	for _, ag := range own {
 		out = append(out, AgentRef{
 			Agent: ag, EffectiveHandle: ag.Handle, IsInstalled: false,
+			RuntimeOnline: runtimeOnlineByID[ag.RuntimeID],
 		})
 	}
 	installs, err := a.q.ListInstallsByWorkspace(ctx, wsID)
@@ -384,8 +405,16 @@ func (a *Agent) ListAvailableAgents(ctx context.Context, wsID, callerID uuid.UUI
 			eff = r.AliasHandle.String
 		}
 		instID := r.ID
+		// Publisher's runtime is in another workspace, so it's not in the
+		// per-ws map. One extra fetch per install (accepted: same N+1 budget
+		// as the existing GetAgent above; installs are bounded by ~dozens).
+		online := false
+		if rt, rerr := a.q.GetRuntime(ctx, full.RuntimeID); rerr == nil {
+			online = rt.Online
+		}
 		out = append(out, AgentRef{
 			Agent: full, EffectiveHandle: eff, IsInstalled: true, InstallID: &instID,
+			RuntimeOnline: online,
 		})
 	}
 	return out, nil

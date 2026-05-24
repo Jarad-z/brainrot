@@ -140,6 +140,13 @@ func TestAgent_ListAvailableAgents_OwnAndInstalled(t *testing.T) {
 	runtimeA := testdb.MakeRuntime(t, ctx, pool, wsA.ID, alice, "alice-host")
 	runtimeB := testdb.MakeRuntime(t, ctx, pool, wsB.ID, bob, "bob-host")
 
+	// Mark alice's runtime online (publisher's daemon is up). bob's runtime
+	// stays offline so we can distinguish the two presence values in the
+	// hydrated refs below.
+	if _, err := pool.Exec(ctx, `UPDATE agent_runtime SET online = true WHERE id = $1`, runtimeA); err != nil {
+		t.Fatalf("set runtimeA online: %v", err)
+	}
+
 	// Alice creates+publishes 1 agent
 	aliceAgent, err := ag.Create(ctx, alice, service.AgentInput{
 		WorkspaceID: wsA.ID, RuntimeID: runtimeA, Handle: "alice-r", Name: "Alice R",
@@ -180,10 +187,19 @@ func TestAgent_ListAvailableAgents_OwnAndInstalled(t *testing.T) {
 			if r.InstallID == nil {
 				t.Fatalf("installed ref missing InstallID")
 			}
+			// Installed agent's runtime lives in alice's workspace; the
+			// hydrated RuntimeOnline must surface that even though it sits
+			// outside bob's per-ws runtime view.
+			if !r.RuntimeOnline {
+				t.Fatalf("installed ref RuntimeOnline = false, want true (publisher daemon is up)")
+			}
 		} else {
 			own++
 			if r.EffectiveHandle != "bob-own" {
 				t.Fatalf("own handle = %q, want bob-own", r.EffectiveHandle)
+			}
+			if r.RuntimeOnline {
+				t.Fatalf("own ref RuntimeOnline = true, want false (bob's daemon is down)")
 			}
 		}
 	}

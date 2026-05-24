@@ -60,10 +60,14 @@ type AgentView struct {
 // current ws?". For own agents the two are identical anyway.
 type AgentRefView struct {
 	AgentView
-	EffectiveHandle    string     `json:"effective_handle"`
-	IsInstalled        bool       `json:"is_installed"`
-	InstallID          *uuid.UUID `json:"install_id,omitempty"`
-	PublisherWorkspaceID uuid.UUID `json:"publisher_workspace_id"`
+	EffectiveHandle      string     `json:"effective_handle"`
+	IsInstalled          bool       `json:"is_installed"`
+	InstallID            *uuid.UUID `json:"install_id,omitempty"`
+	PublisherWorkspaceID uuid.UUID  `json:"publisher_workspace_id"`
+	// RuntimeOnline is hydrated by the service so the frontend doesn't need
+	// to cross-reference the consumer's per-workspace runtimes list (which
+	// can't see the publisher's runtime for installed agents).
+	RuntimeOnline bool `json:"runtime_online"`
 }
 
 type skillView struct {
@@ -144,6 +148,7 @@ func toAgentRefView(ref service.AgentRef, wsID uuid.UUID) AgentRefView {
 		IsInstalled:          ref.IsInstalled,
 		InstallID:            ref.InstallID,
 		PublisherWorkspaceID: publisherWS,
+		RuntimeOnline:        ref.RuntimeOnline,
 	}
 }
 
