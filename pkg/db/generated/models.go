@@ -30,6 +30,20 @@ type Agent struct {
 	UpdatedAt    time.Time   `json:"updated_at"`
 	Skills       []byte      `json:"skills"`
 	PluginName   pgtype.Text `json:"plugin_name"`
+	Commands     []byte      `json:"commands"`
+	Subagents    []byte      `json:"subagents"`
+	Hooks        []byte      `json:"hooks"`
+	Visibility   string      `json:"visibility"`
+	PublishedAt  *time.Time  `json:"published_at"`
+}
+
+type AgentInstall struct {
+	ID            uuid.UUID   `json:"id"`
+	WorkspaceID   uuid.UUID   `json:"workspace_id"`
+	SourceAgentID uuid.UUID   `json:"source_agent_id"`
+	AliasHandle   pgtype.Text `json:"alias_handle"`
+	InstalledBy   *uuid.UUID  `json:"installed_by"`
+	InstalledAt   time.Time   `json:"installed_at"`
 }
 
 type AgentRuntime struct {

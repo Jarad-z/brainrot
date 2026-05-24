@@ -23,9 +23,11 @@ type Querier interface {
 	// resurrected by a future Run.Complete -> promoteQueued.
 	ClearQueuedMessagesForCard(ctx context.Context, taskCardID uuid.UUID) error
 	ConsumeInstallToken(ctx context.Context, arg ConsumeInstallTokenParams) (ConsumeInstallTokenRow, error)
+	CountInstallsForAgent(ctx context.Context, sourceAgentID uuid.UUID) (int32, error)
 	CountPendingApprovalsForUser(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountWorkspaceOwners(ctx context.Context, workspaceID uuid.UUID) (int32, error)
 	CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error)
+	CreateAgentInstall(ctx context.Context, arg CreateAgentInstallParams) (AgentInstall, error)
 	CreateApproval(ctx context.Context, arg CreateApprovalParams) (ApprovalRequest, error)
 	CreateInstallToken(ctx context.Context, arg CreateInstallTokenParams) error
 	CreateProject(ctx context.Context, arg CreateProjectParams) (Project, error)
@@ -36,6 +38,7 @@ type Querier interface {
 	CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams) (Workspace, error)
 	CreateWorkspaceInvitation(ctx context.Context, arg CreateWorkspaceInvitationParams) (WorkspaceInvitation, error)
 	DecideApproval(ctx context.Context, arg DecideApprovalParams) (ApprovalRequest, error)
+	DeleteAgentInstall(ctx context.Context, id uuid.UUID) error
 	DeleteAsset(ctx context.Context, id uuid.UUID) error
 	DeleteExpiredSessions(ctx context.Context) error
 	DeleteInvitationsBetweenUsers(ctx context.Context, arg DeleteInvitationsBetweenUsersParams) error
@@ -51,15 +54,20 @@ type Querier interface {
 	GetActiveRuntimeForUser(ctx context.Context, arg GetActiveRuntimeForUserParams) (AgentRuntime, error)
 	GetAgent(ctx context.Context, id uuid.UUID) (Agent, error)
 	GetAgentByHandle(ctx context.Context, arg GetAgentByHandleParams) (Agent, error)
+	GetAgentInstall(ctx context.Context, id uuid.UUID) (AgentInstall, error)
 	GetApproval(ctx context.Context, id uuid.UUID) (ApprovalRequest, error)
 	GetArtifact(ctx context.Context, id uuid.UUID) (Artifact, error)
 	GetAsset(ctx context.Context, id uuid.UUID) (Asset, error)
 	GetConversation(ctx context.Context, id uuid.UUID) (Conversation, error)
+	// Used by mention validation: resolve "@handle" within a workspace to an install row
+	// where COALESCE(alias_handle, source_agent.handle) = $2.
+	GetInstallByAliasInWorkspace(ctx context.Context, arg GetInstallByAliasInWorkspaceParams) (GetInstallByAliasInWorkspaceRow, error)
 	GetMemberRole(ctx context.Context, arg GetMemberRoleParams) (string, error)
 	GetMessage(ctx context.Context, id uuid.UUID) (Message, error)
 	GetMessagesBefore(ctx context.Context, arg GetMessagesBeforeParams) ([]DirectMessage, error)
 	GetOrCreateConversation(ctx context.Context, arg GetOrCreateConversationParams) (Conversation, error)
 	GetProject(ctx context.Context, id uuid.UUID) (Project, error)
+	GetPublicAgent(ctx context.Context, id uuid.UUID) (GetPublicAgentRow, error)
 	GetRelationship(ctx context.Context, arg GetRelationshipParams) (UserRelationship, error)
 	GetRun(ctx context.Context, id uuid.UUID) (AgentTaskQueue, error)
 	GetRuntime(ctx context.Context, id uuid.UUID) (AgentRuntime, error)
@@ -84,9 +92,13 @@ type Querier interface {
 	ListAssetsByProject(ctx context.Context, projectID uuid.UUID) ([]Asset, error)
 	ListBlockedByMe(ctx context.Context, dollar_1 uuid.UUID) ([]ListBlockedByMeRow, error)
 	ListConversationsForUser(ctx context.Context, dollar_1 uuid.UUID) ([]ListConversationsForUserRow, error)
+	// Used for handle-conflict detection at install time.
+	// Returns (handle_or_alias, kind) for everything that occupies a handle in this ws.
+	ListEffectiveHandlesInWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]ListEffectiveHandlesInWorkspaceRow, error)
 	ListFriends(ctx context.Context, dollar_1 uuid.UUID) ([]ListFriendsRow, error)
 	ListIncomingInvitations(ctx context.Context, inviteeUserID uuid.UUID) ([]ListIncomingInvitationsRow, error)
 	ListIncomingPendingRequests(ctx context.Context, dollar_1 uuid.UUID) ([]ListIncomingPendingRequestsRow, error)
+	ListInstallsByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]ListInstallsByWorkspaceRow, error)
 	ListMembers(ctx context.Context, workspaceID uuid.UUID) ([]ListMembersRow, error)
 	ListMessagesByCard(ctx context.Context, taskCardID uuid.UUID) ([]Message, error)
 	ListMessagesByCardPaged(ctx context.Context, arg ListMessagesByCardPagedParams) ([]Message, error)
@@ -115,11 +127,13 @@ type Querier interface {
 	MarkRuntimesStale(ctx context.Context) ([]MarkRuntimesStaleRow, error)
 	NextQueuedMessage(ctx context.Context, taskCardID uuid.UUID) (Message, error)
 	NextSeqForRun(ctx context.Context, taskRunID *uuid.UUID) (int32, error)
+	PublishAgent(ctx context.Context, arg PublishAgentParams) error
 	// When the same user re-registers from the same machine (lost credentials,
 	// desktop reinstall, etc.), keep the existing runtime row so agents pinned to
 	// it keep working — just rotate the secret and refresh host/os/arch.
 	ReplaceRuntimeSecret(ctx context.Context, arg ReplaceRuntimeSecretParams) (AgentRuntime, error)
 	RevokeRuntime(ctx context.Context, id uuid.UUID) error
+	SearchPublicAgents(ctx context.Context, arg SearchPublicAgentsParams) ([]SearchPublicAgentsRow, error)
 	SetArtifactExcluded(ctx context.Context, arg SetArtifactExcludedParams) error
 	SetRelationshipAccepted(ctx context.Context, arg SetRelationshipAcceptedParams) error
 	SetRunAwaitingApproval(ctx context.Context, id uuid.UUID) error
@@ -129,6 +143,7 @@ type Querier interface {
 	SweepStaleRuns(ctx context.Context) ([]SweepStaleRunsRow, error)
 	TimeoutExpiredApprovals(ctx context.Context) ([]TimeoutExpiredApprovalsRow, error)
 	TouchConversationLastMessageAt(ctx context.Context, id uuid.UUID) error
+	UnpublishAgent(ctx context.Context, id uuid.UUID) error
 	UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent, error)
 	UpdateMemberRole(ctx context.Context, arg UpdateMemberRoleParams) error
 	UpdateRuntimeHeartbeat(ctx context.Context, arg UpdateRuntimeHeartbeatParams) error
