@@ -18,16 +18,36 @@ type Task struct {
 	CustomArgs   []string
 	MCPConfig    map[string]any
 	Skills       []SkillSpec
-	PluginName   string
-	SessionID    string
-	TriggerText  string
-	History      []HistoryMessage
+	Commands     []CommandSpec
+	Subagents    []SubagentSpec
+	// Hooks is the verbatim hooks.json blob (raw JSON object). Empty means
+	// the daemon writes no hooks file. See protocol.AgentSnapshot.Hooks for
+	// the trust model.
+	Hooks       json.RawMessage
+	PluginName  string
+	SessionID   string
+	TriggerText string
+	History     []HistoryMessage
 }
 
 // SkillSpec mirrors protocol.SkillSpec on the daemon side so backend
 // implementations don't import the protocol package directly. Kept in sync
 // by hand — the field set is small and rarely changes.
 type SkillSpec struct {
+	Name        string
+	Description string
+	Content     string
+}
+
+// CommandSpec mirrors protocol.CommandSpec daemon-side. See above.
+type CommandSpec struct {
+	Name        string
+	Description string
+	Content     string
+}
+
+// SubagentSpec mirrors protocol.SubagentSpec daemon-side. See above.
+type SubagentSpec struct {
 	Name        string
 	Description string
 	Content     string

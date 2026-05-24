@@ -53,6 +53,9 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 		CustomArgs:   t.AgentSnapshot.CustomArgs,
 		MCPConfig:    t.AgentSnapshot.MCPConfig,
 		Skills:       toBackendSkills(t.AgentSnapshot.Skills),
+		Commands:     toBackendCommands(t.AgentSnapshot.Commands),
+		Subagents:    toBackendSubagents(t.AgentSnapshot.Subagents),
+		Hooks:        t.AgentSnapshot.Hooks,
 		PluginName:   t.AgentSnapshot.PluginName,
 		SessionID:    t.SessionID,
 		TriggerText:  t.TriggerText,
@@ -163,6 +166,28 @@ func toBackendSkills(in []protocol.SkillSpec) []backend.SkillSpec {
 	out := make([]backend.SkillSpec, len(in))
 	for i, s := range in {
 		out[i] = backend.SkillSpec{Name: s.Name, Description: s.Description, Content: s.Content}
+	}
+	return out
+}
+
+func toBackendCommands(in []protocol.CommandSpec) []backend.CommandSpec {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]backend.CommandSpec, len(in))
+	for i, c := range in {
+		out[i] = backend.CommandSpec{Name: c.Name, Description: c.Description, Content: c.Content}
+	}
+	return out
+}
+
+func toBackendSubagents(in []protocol.SubagentSpec) []backend.SubagentSpec {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]backend.SubagentSpec, len(in))
+	for i, s := range in {
+		out[i] = backend.SubagentSpec{Name: s.Name, Description: s.Description, Content: s.Content}
 	}
 	return out
 }

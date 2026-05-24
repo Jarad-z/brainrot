@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -148,4 +149,123 @@ func TestValidatePluginName(t *testing.T) {
 	require.Error(t, validatePluginName("a@b"))
 	require.Error(t, validatePluginName("../etc"),
 		"path-traversal segments must be rejected even though . is normally allowed nowhere")
+}
+
+// validateCommands / validateSubagents share validateSkills's test matrix.
+// We don't re-prove the regex (already covered there) — only the new
+// constraints: separate count/byte caps, case-insensitive uniqueness.
+
+func TestValidateCommands_RejectsCountAboveLimit(t *testing.T) {
+	in := make([]CommandInput, commandsMaxCount+1)
+	for i := range in {
+		in[i] = CommandInput{Name: fmt.Sprintf("c%d", i), Content: "x"}
+	}
+	err := validateCommands(in)
+	require.ErrorContains(t, err, "上限")
+}
+
+func TestValidateCommands_RejectsDupe(t *testing.T) {
+	// Two identical lowercase names — case-insensitive dedupe runs on
+	// strings.ToLower, but since the regex itself bans uppercase, the
+	// duplicate path is only reachable via exact-match names.
+	err := validateCommands([]CommandInput{
+		{Name: "ship", Content: "a"},
+		{Name: "ship", Content: "b"},
+	})
+	require.ErrorContains(t, err, "重名")
+}
+
+func TestValidateCommands_RejectsOversizeContent(t *testing.T) {
+	big := strings.Repeat("x", commandContentMaxBytes+1)
+	err := validateCommands([]CommandInput{{Name: "ship", Content: big}})
+	require.ErrorContains(t, err, "上限")
+}
+
+func TestValidateCommands_AllowsEmpty(t *testing.T) {
+	require.NoError(t, validateCommands(nil))
+	require.NoError(t, validateCommands([]CommandInput{}))
+}
+
+func TestValidateSubagents_RejectsDupe(t *testing.T) {
+	err := validateSubagents([]SubagentInput{
+		{Name: "checker", Content: "a"},
+		{Name: "checker", Content: "b"},
+	})
+	require.ErrorContains(t, err, "重名")
+}
+
+func TestValidateHooks_AcceptsEmptyAndObject(t *testing.T) {
+	require.NoError(t, validateHooks(nil))
+	require.NoError(t, validateHooks(json.RawMessage("{}")))
+	require.NoError(t, validateHooks(json.RawMessage(`{"PostToolUse":[]}`)))
+}
+
+func TestValidateHooks_RejectsNonObject(t *testing.T) {
+	require.Error(t, validateHooks(json.RawMessage(`[]`)))
+	require.Error(t, validateHooks(json.RawMessage(`"string"`)))
+	require.Error(t, validateHooks(json.RawMessage(`42`)))
+	require.Error(t, validateHooks(json.RawMessage(`not-json`)))
+}
+
+func TestValidateHooks_RejectsAboveByteLimit(t *testing.T) {
+	// Inflate via a single oversized key — easier than building a real
+	// hooks tree this large.
+	raw := []byte(`{"k":"` + strings.Repeat("x", hooksMaxBytes) + `"}`)
+	err := validateHooks(json.RawMessage(raw))
+	require.ErrorContains(t, err, "上限")
+}
+
+func TestMarshalHooksJSON_DefaultsToEmptyObject(t *testing.T) {
+	require.Equal(t, []byte("{}"), marshalHooksJSON(nil))
+	require.Equal(t, []byte("{}"), marshalHooksJSON(json.RawMessage{}))
+}
+
+func TestMarshalHooksJSON_PreservesNonEmpty(t *testing.T) {
+	raw := json.RawMessage(`{"PostToolUse":[{"matcher":"Edit"}]}`)
+	require.Equal(t, []byte(raw), marshalHooksJSON(raw))
+}
+
+func TestValidateMCPConfig_AllowsCanonicalShapes(t *testing.T) {
+	// nil/empty.
+	require.NoError(t, validateMCPConfig(nil))
+	require.NoError(t, validateMCPConfig(map[string]any{}))
+	// Wrapped.
+	require.NoError(t, validateMCPConfig(map[string]any{
+		"mcpServers": map[string]any{"fs": map[string]any{"command": "x"}},
+	}))
+	// Bare server map.
+	require.NoError(t, validateMCPConfig(map[string]any{
+		"fs":  map[string]any{"command": "x"},
+		"git": map[string]any{"command": "y"},
+	}))
+}
+
+func TestValidateMCPConfig_RejectsMixed(t *testing.T) {
+	err := validateMCPConfig(map[string]any{
+		"mcpServers": map[string]any{"fs": map[string]any{}},
+		"otherKey":   "x",
+	})
+	require.ErrorContains(t, err, "mcpServers")
+}
+
+func TestValidateCommands_RejectsWindowsReservedName(t *testing.T) {
+	for _, bad := range []string{"con", "prn", "aux", "nul", "com1", "lpt1"} {
+		err := validateCommands([]CommandInput{{Name: bad, Content: "x"}})
+		require.ErrorContains(t, err, "Windows", "name=%q must be rejected", bad)
+	}
+}
+
+func TestValidateSubagents_RejectsWindowsReservedName(t *testing.T) {
+	err := validateSubagents([]SubagentInput{{Name: "nul", Content: "x"}})
+	require.ErrorContains(t, err, "Windows")
+}
+
+func TestIsEmptyJSONObject(t *testing.T) {
+	require.True(t, isEmptyJSONObject([]byte("{}")))
+	require.True(t, isEmptyJSONObject([]byte("  {  } ")))
+	require.True(t, isEmptyJSONObject([]byte("\t{\n}\r\n")))
+	require.False(t, isEmptyJSONObject([]byte(`{"a":1}`)))
+	require.False(t, isEmptyJSONObject([]byte("[]")))
+	require.False(t, isEmptyJSONObject(nil))
+	require.False(t, isEmptyJSONObject([]byte("")))
 }

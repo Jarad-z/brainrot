@@ -15,10 +15,10 @@ import (
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
-// AgentView mirrors dbgen.Agent but with the three jsonb columns decoded into
-// their typed Go shapes. Defined as a flat struct (not by embedding) to avoid
-// duplicate-tag collisions between the embedded []byte fields and the decoded
-// values.
+// AgentView mirrors dbgen.Agent but with the jsonb columns decoded into
+// their typed Go shapes. Defined as a flat struct (not by embedding) to
+// avoid duplicate-tag collisions between the embedded []byte fields and
+// the decoded values.
 type AgentView struct {
 	ID           uuid.UUID   `json:"id"`
 	WorkspaceID  uuid.UUID   `json:"workspace_id"`
@@ -39,10 +39,17 @@ type AgentView struct {
 	CustomArgs        []string          `json:"custom_args"`
 	McpConfig         map[string]any    `json:"mcp_config"`
 	Skills            []skillView       `json:"skills"`
-	Archived          bool              `json:"archived"`
-	Visibility        string            `json:"visibility"`
-	CreatedAt         time.Time         `json:"created_at"`
-	UpdatedAt         time.Time         `json:"updated_at"`
+	Commands          []commandView     `json:"commands"`
+	Subagents         []subagentView    `json:"subagents"`
+	// Hooks is the raw hooks.json blob, decoded to a generic JSON value so
+	// the frontend gets a usable object instead of a base64 string. nil
+	// when the agent has no hooks configured (the DB "{}" default is
+	// preserved as an empty object on the wire for symmetry with skills).
+	Hooks      map[string]any `json:"hooks"`
+	Archived   bool           `json:"archived"`
+	Visibility string         `json:"visibility"`
+	CreatedAt  time.Time      `json:"created_at"`
+	UpdatedAt  time.Time      `json:"updated_at"`
 }
 
 // AgentRefView extends AgentView with marketplace-install metadata for the
@@ -71,6 +78,18 @@ type AgentRefView struct {
 }
 
 type skillView struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Content     string `json:"content"`
+}
+
+type commandView struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Content     string `json:"content"`
+}
+
+type subagentView struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Content     string `json:"content"`
@@ -118,6 +137,24 @@ func toAgentView(a dbgen.Agent) AgentView {
 	}
 	if v.Skills == nil {
 		v.Skills = []skillView{}
+	}
+	if len(a.Commands) > 0 {
+		_ = json.Unmarshal(a.Commands, &v.Commands)
+	}
+	if v.Commands == nil {
+		v.Commands = []commandView{}
+	}
+	if len(a.Subagents) > 0 {
+		_ = json.Unmarshal(a.Subagents, &v.Subagents)
+	}
+	if v.Subagents == nil {
+		v.Subagents = []subagentView{}
+	}
+	if len(a.Hooks) > 0 {
+		_ = json.Unmarshal(a.Hooks, &v.Hooks)
+	}
+	if v.Hooks == nil {
+		v.Hooks = map[string]any{}
 	}
 	return v
 }

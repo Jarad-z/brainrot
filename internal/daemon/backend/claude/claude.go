@@ -38,10 +38,11 @@ func New() (*Backend, error) {
 
 func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task, onEvent func(backend.Event)) error {
 	// --bare disables auto-discovery of hooks, skills, plugins, MCP servers,
-	// CLAUDE.md, and auto memory. We re-inject only what the agent needs via
-	// --plugin-dir (skills) and --mcp-config (MCP). See docs/superpowers/specs/
-	// 2026-05-23-bare-plugin-dir-isolation-design.md and
-	// https://code.claude.com/docs/en/headless#start-faster-with-bare-mode
+	// CLAUDE.md, and auto memory. We re-inject everything the agent needs as
+	// a single Claude Code plugin tree under --plugin-dir — skills, commands,
+	// subagents, hooks, and MCP servers all live in that one tree. See
+	// docs/superpowers/specs/2026-05-23-bare-plugin-dir-isolation-design.md
+	// and https://code.claude.com/docs/en/headless#start-faster-with-bare-mode
 	args := []string{"-p", "--bare", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"}
 	if task.Model != "" {
 		args = append(args, "--model", task.Model)
@@ -60,10 +61,6 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 		args = append(args, "--permission-mode", "bypassPermissions")
 	}
 	args = append(args, task.CustomArgs...)
-
-	if mcpPath, err := WriteMCPConfig(workdir, task.MCPConfig); err == nil && mcpPath != "" {
-		args = append(args, "--mcp-config", mcpPath)
-	}
 
 	// Isolate the claude subprocess from the daemon operator's ~/.claude so
 	// global plugins, SessionStart hooks, memory, and prior session history
@@ -326,6 +323,12 @@ var skillNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 // subset of \p{L}\p{N} but kept explicit for grep-ability.
 var pluginNameRE = regexp.MustCompile(`^[a-zA-Z0-9_\-\p{L}\p{N}]{1,64}$`)
 
+// commandNameRE / subagentNameRE share skillNameRE's alphabet. Kept as
+// separate vars so future product moves (e.g. relaxing one) don't quietly
+// drag the others along. Defense in depth, same rationale as skillNameRE.
+var commandNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+var subagentNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+
 // derivePluginName returns the plugin name to write into plugin.json. Empty
 // PluginName means "derive from AgentHandle". AgentHandle is itself guarded
 // by the service-layer validator; both are re-validated here as defense in
@@ -341,23 +344,29 @@ func derivePluginName(task backend.Task) (string, error) {
 	return name, nil
 }
 
-// writeAgentPlugin materializes the agent's skill bundles as a Claude Code
-// plugin tree under <homeDir>/.brainrot-plugin/. Returns the absolute path
-// of the plugin root, suitable for passing as --plugin-dir, or "" when the
-// agent has no skills (in which case --plugin-dir must NOT be passed).
+// writeAgentPlugin materializes the agent as a single Claude Code plugin
+// tree under <homeDir>/.brainrot-plugin/. Returns the absolute path of the
+// plugin root (suitable for --plugin-dir), or "" when the agent has nothing
+// to load — no skills, commands, subagents, hooks, or MCP servers — in
+// which case --plugin-dir must NOT be passed.
 //
 // Layout (per https://code.claude.com/docs/en/plugins):
 //
 //	<homeDir>/.brainrot-plugin/
 //	├── .claude-plugin/
-//	│   └── plugin.json    {"name": "<derived>"}
-//	└── skills/
-//	    └── <skill-name>/
-//	        └── SKILL.md
+//	│   └── plugin.json        {"name": "<derived>", "mcpServers": {...}}
+//	├── skills/<name>/SKILL.md
+//	├── commands/<name>.md
+//	├── agents/<name>.md
+//	└── hooks/hooks.json       (only when task.Hooks is a non-empty object)
+//
+// MCP fold-in: the per-agent MCP config (task.MCPConfig) is embedded in
+// plugin.json under "mcpServers" rather than written to a separate
+// .mcp.json + --mcp-config flag. One delivery channel, one tree.
 //
 // Because per-card-workdir reuses the same isolated HOME across runs for
 // the same (card, agent), we RemoveAll the plugin root first so stale
-// skills from a prior config do not linger. We also clean up the LEGACY
+// content from a prior config does not linger. We also clean up the LEGACY
 // auto-discovery location at <homeDir>/.claude/skills/ — older daemon
 // versions wrote there; with --bare on the CLI side it would no longer be
 // loaded anyway, but stale files on disk are still a footgun. The sibling
@@ -373,7 +382,14 @@ func writeAgentPlugin(homeDir string, task backend.Task) (string, error) {
 		return "", err
 	}
 
-	if len(task.Skills) == 0 {
+	hasMCP := len(task.MCPConfig) > 0
+	hasHooks := len(task.Hooks) > 0 && !rawIsEmptyJSONObject(task.Hooks)
+	hasAnything := len(task.Skills) > 0 ||
+		len(task.Commands) > 0 ||
+		len(task.Subagents) > 0 ||
+		hasHooks ||
+		hasMCP
+	if !hasAnything {
 		return "", nil
 	}
 
@@ -382,41 +398,135 @@ func writeAgentPlugin(homeDir string, task backend.Task) (string, error) {
 		return "", err
 	}
 
-	// Manifest dir + plugin.json.
+	// Manifest dir + plugin.json (with optional mcpServers fold-in).
 	manifestDir := filepath.Join(pluginRoot, ".claude-plugin")
 	if err := os.MkdirAll(manifestDir, 0o755); err != nil {
 		return "", err
 	}
 	manifest := map[string]any{"name": pluginName}
-	manifestBytes, _ := json.Marshal(manifest)
+	if hasMCP {
+		// task.MCPConfig is the raw user-provided MCP config object. The
+		// Claude Code plugin spec keys it as "mcpServers" inside plugin.json.
+		// If the user already wrapped their config with that key, unwrap to
+		// avoid {"mcpServers":{"mcpServers":{...}}}.
+		if inner, ok := task.MCPConfig["mcpServers"]; ok && len(task.MCPConfig) == 1 {
+			manifest["mcpServers"] = inner
+		} else {
+			manifest["mcpServers"] = task.MCPConfig
+		}
+	}
+	manifestBytes, _ := json.MarshalIndent(manifest, "", "  ")
 	if err := os.WriteFile(filepath.Join(manifestDir, "plugin.json"), manifestBytes, 0o644); err != nil {
 		return "", err
 	}
 
 	// skills/<name>/SKILL.md.
-	skillsRoot := filepath.Join(pluginRoot, "skills")
-	if err := os.MkdirAll(skillsRoot, 0o755); err != nil {
-		return "", err
-	}
-	seen := make(map[string]bool, len(task.Skills))
-	for _, s := range task.Skills {
-		if !skillNameRE.MatchString(s.Name) {
-			return "", fmt.Errorf("skill %q: invalid name", s.Name)
-		}
-		lc := strings.ToLower(s.Name)
-		if seen[lc] {
-			return "", fmt.Errorf("skill name conflict (case-insensitive): %q", s.Name)
-		}
-		seen[lc] = true
-		dir := filepath.Join(skillsRoot, s.Name)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+	if len(task.Skills) > 0 {
+		skillsRoot := filepath.Join(pluginRoot, "skills")
+		if err := os.MkdirAll(skillsRoot, 0o755); err != nil {
 			return "", err
 		}
-		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(s.Content), 0o644); err != nil {
+		seen := make(map[string]bool, len(task.Skills))
+		for _, s := range task.Skills {
+			if !skillNameRE.MatchString(s.Name) {
+				return "", fmt.Errorf("skill %q: invalid name", s.Name)
+			}
+			lc := strings.ToLower(s.Name)
+			if seen[lc] {
+				return "", fmt.Errorf("skill name conflict (case-insensitive): %q", s.Name)
+			}
+			seen[lc] = true
+			dir := filepath.Join(skillsRoot, s.Name)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return "", err
+			}
+			if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(s.Content), 0o644); err != nil {
+				return "", err
+			}
+		}
+	}
+
+	// commands/<name>.md.
+	if len(task.Commands) > 0 {
+		commandsRoot := filepath.Join(pluginRoot, "commands")
+		if err := os.MkdirAll(commandsRoot, 0o755); err != nil {
+			return "", err
+		}
+		seen := make(map[string]bool, len(task.Commands))
+		for _, c := range task.Commands {
+			if !commandNameRE.MatchString(c.Name) {
+				return "", fmt.Errorf("command %q: invalid name", c.Name)
+			}
+			lc := strings.ToLower(c.Name)
+			if seen[lc] {
+				return "", fmt.Errorf("command name conflict (case-insensitive): %q", c.Name)
+			}
+			seen[lc] = true
+			if err := os.WriteFile(filepath.Join(commandsRoot, c.Name+".md"), []byte(c.Content), 0o644); err != nil {
+				return "", err
+			}
+		}
+	}
+
+	// agents/<name>.md.
+	if len(task.Subagents) > 0 {
+		agentsRoot := filepath.Join(pluginRoot, "agents")
+		if err := os.MkdirAll(agentsRoot, 0o755); err != nil {
+			return "", err
+		}
+		seen := make(map[string]bool, len(task.Subagents))
+		for _, s := range task.Subagents {
+			if !subagentNameRE.MatchString(s.Name) {
+				return "", fmt.Errorf("subagent %q: invalid name", s.Name)
+			}
+			lc := strings.ToLower(s.Name)
+			if seen[lc] {
+				return "", fmt.Errorf("subagent name conflict (case-insensitive): %q", s.Name)
+			}
+			seen[lc] = true
+			if err := os.WriteFile(filepath.Join(agentsRoot, s.Name+".md"), []byte(s.Content), 0o644); err != nil {
+				return "", err
+			}
+		}
+	}
+
+	// hooks/hooks.json — verbatim, more restrictive perms (0o600) since
+	// hooks can carry sensitive shell command strings.
+	if hasHooks {
+		hooksRoot := filepath.Join(pluginRoot, "hooks")
+		if err := os.MkdirAll(hooksRoot, 0o755); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(filepath.Join(hooksRoot, "hooks.json"), []byte(task.Hooks), 0o600); err != nil {
 			return "", err
 		}
 	}
+
 	return pluginRoot, nil
+}
+
+// rawIsEmptyJSONObject mirrors service.isEmptyJSONObject — daemon must not
+// trust snapshot contents and we don't want to import the service package
+// here. Cheap whitespace+brace scan; falls back to "non-empty" on anything
+// it doesn't recognize as a bare {}.
+func rawIsEmptyJSONObject(raw []byte) bool {
+	sawOpen := false
+	for _, b := range raw {
+		switch b {
+		case ' ', '\t', '\n', '\r':
+			continue
+		case '{':
+			if sawOpen {
+				return false
+			}
+			sawOpen = true
+		case '}':
+			return sawOpen
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 func copyIfExists(src, dst string) {

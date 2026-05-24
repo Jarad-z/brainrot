@@ -25,10 +25,27 @@ type createAgentReq struct {
 	CustomArgs   []string          `json:"custom_args"`
 	MCPConfig    map[string]any    `json:"mcp_config"`
 	Skills       []skillReq        `json:"skills"`
-	PluginName   string            `json:"plugin_name"`
+	Commands     []commandReq      `json:"commands"`
+	Subagents    []subagentReq     `json:"subagents"`
+	// Hooks is the verbatim hooks.json blob. Must be a JSON object (or
+	// omitted). Daemon writes it to <plugin>/hooks/hooks.json.
+	Hooks      json.RawMessage `json:"hooks"`
+	PluginName string          `json:"plugin_name"`
 }
 
 type skillReq struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Content     string `json:"content"`
+}
+
+type commandReq struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Content     string `json:"content"`
+}
+
+type subagentReq struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Content     string `json:"content"`
@@ -41,6 +58,28 @@ func toServiceSkills(in []skillReq) []service.SkillInput {
 	out := make([]service.SkillInput, len(in))
 	for i, s := range in {
 		out[i] = service.SkillInput{Name: s.Name, Description: s.Description, Content: s.Content}
+	}
+	return out
+}
+
+func toServiceCommands(in []commandReq) []service.CommandInput {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]service.CommandInput, len(in))
+	for i, c := range in {
+		out[i] = service.CommandInput{Name: c.Name, Description: c.Description, Content: c.Content}
+	}
+	return out
+}
+
+func toServiceSubagents(in []subagentReq) []service.SubagentInput {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]service.SubagentInput, len(in))
+	for i, s := range in {
+		out[i] = service.SubagentInput{Name: s.Name, Description: s.Description, Content: s.Content}
 	}
 	return out
 }
@@ -118,6 +157,9 @@ func (h *AgentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		CustomArgs:   req.CustomArgs,
 		MCPConfig:    req.MCPConfig,
 		Skills:       toServiceSkills(req.Skills),
+		Commands:     toServiceCommands(req.Commands),
+		Subagents:    toServiceSubagents(req.Subagents),
+		Hooks:        req.Hooks,
 		PluginName:   req.PluginName,
 	})
 	if err != nil {
@@ -141,7 +183,14 @@ type patchAgentReq struct {
 	CustomArgs   *[]string          `json:"custom_args"`
 	MCPConfig    *map[string]any    `json:"mcp_config"`
 	Skills       *[]skillReq        `json:"skills"`
-	PluginName   *string            `json:"plugin_name"`
+	Commands     *[]commandReq      `json:"commands"`
+	Subagents    *[]subagentReq     `json:"subagents"`
+	// Hooks: pointer-to-RawMessage so the handler can distinguish "field
+	// omitted (or explicitly null)" — leave existing alone — from "send
+	// {}" — clear back to the empty default. JSON null decodes to a nil
+	// *json.RawMessage, same as absent; send `"hooks": {}` to clear.
+	Hooks      *json.RawMessage `json:"hooks"`
+	PluginName *string          `json:"plugin_name"`
 }
 
 func (h *AgentHandler) Get(w http.ResponseWriter, r *http.Request) {
@@ -190,6 +239,21 @@ func (h *AgentHandler) Patch(w http.ResponseWriter, r *http.Request) {
 	if len(cur.Skills) > 0 {
 		_ = json.Unmarshal(cur.Skills, &curSkillsRaw)
 	}
+	var curCommandsRaw []commandReq
+	if len(cur.Commands) > 0 {
+		_ = json.Unmarshal(cur.Commands, &curCommandsRaw)
+	}
+	var curSubagentsRaw []subagentReq
+	if len(cur.Subagents) > 0 {
+		_ = json.Unmarshal(cur.Subagents, &curSubagentsRaw)
+	}
+	// Hooks is opaque on the wire — carry the DB bytes through as
+	// RawMessage so the service sees the same shape regardless of whether
+	// this PATCH overrides them.
+	var curHooks json.RawMessage
+	if len(cur.Hooks) > 0 {
+		curHooks = json.RawMessage(cur.Hooks)
+	}
 
 	in := service.AgentInput{
 		Name:         derefOr(req.Name, cur.Name),
@@ -201,6 +265,9 @@ func (h *AgentHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		CustomArgs:   curArgs,
 		MCPConfig:    curMCP,
 		Skills:       toServiceSkills(curSkillsRaw),
+		Commands:     toServiceCommands(curCommandsRaw),
+		Subagents:    toServiceSubagents(curSubagentsRaw),
+		Hooks:        curHooks,
 		PluginName:   derefOr(req.PluginName, cur.PluginName.String),
 	}
 	if req.CustomEnv != nil {
@@ -214,6 +281,15 @@ func (h *AgentHandler) Patch(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Skills != nil {
 		in.Skills = toServiceSkills(*req.Skills)
+	}
+	if req.Commands != nil {
+		in.Commands = toServiceCommands(*req.Commands)
+	}
+	if req.Subagents != nil {
+		in.Subagents = toServiceSubagents(*req.Subagents)
+	}
+	if req.Hooks != nil {
+		in.Hooks = *req.Hooks
 	}
 
 	updated, err := h.Svc.Update(r.Context(), caller, id, in)

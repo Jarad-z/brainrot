@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
 
 	"github.com/google/uuid"
@@ -62,6 +63,9 @@ func validateSkills(skills []SkillInput) error {
 		if !skillNameRE.MatchString(s.Name) {
 			return fmt.Errorf("skills[%d].name=%q 非法（必须匹配 ^[a-z][a-z0-9_-]{0,63}$）", i, s.Name)
 		}
+		if isReservedPluginItemName(s.Name) {
+			return fmt.Errorf("skills[%d].name=%q 是 Windows 保留文件名，请换一个", i, s.Name)
+		}
 		if seen[s.Name] {
 			return fmt.Errorf("skills[%d].name=%q 与前一个 skill 重名", i, s.Name)
 		}
@@ -78,6 +82,11 @@ func validateSkills(skills []SkillInput) error {
 // would otherwise encode as base64 strings (silently breaking roundtrip
 // into protocol.AgentSnapshot). This helper decodes those columns into
 // their typed shapes first, so downstream daemon code sees real maps/slices.
+//
+// Hooks is the only field that stays raw on the snapshot — daemon writes
+// it verbatim to hooks.json and a round-trip would lose author-significant
+// formatting (key order, comments stripped, etc.). The empty-object form
+// "{}" is treated as absent so the daemon early-returns cleanly.
 func marshalAgentSnapshot(a dbgen.Agent) ([]byte, error) {
 	snap := protocol.AgentSnapshot{
 		ID:           a.ID,
@@ -87,19 +96,66 @@ func marshalAgentSnapshot(a dbgen.Agent) ([]byte, error) {
 		Instructions: a.Instructions,
 		PluginName:   a.PluginName.String,
 	}
+	// Unmarshal errors here mean the DB row is somehow corrupted (or was
+	// hand-edited). Log so the operator can find out, but ship the
+	// partially-decoded snapshot — the daemon will treat the missing field
+	// as "empty" rather than blowing up the whole run.
 	if len(a.CustomEnv) > 0 {
-		_ = json.Unmarshal(a.CustomEnv, &snap.CustomEnv)
+		if err := json.Unmarshal(a.CustomEnv, &snap.CustomEnv); err != nil {
+			log.Printf("agent_snapshot %s: custom_env decode failed: %v", a.ID, err)
+		}
 	}
 	if len(a.CustomArgs) > 0 {
-		_ = json.Unmarshal(a.CustomArgs, &snap.CustomArgs)
+		if err := json.Unmarshal(a.CustomArgs, &snap.CustomArgs); err != nil {
+			log.Printf("agent_snapshot %s: custom_args decode failed: %v", a.ID, err)
+		}
 	}
 	if len(a.McpConfig) > 0 {
-		_ = json.Unmarshal(a.McpConfig, &snap.MCPConfig)
+		if err := json.Unmarshal(a.McpConfig, &snap.MCPConfig); err != nil {
+			log.Printf("agent_snapshot %s: mcp_config decode failed: %v", a.ID, err)
+		}
 	}
 	if len(a.Skills) > 0 {
-		_ = json.Unmarshal(a.Skills, &snap.Skills)
+		if err := json.Unmarshal(a.Skills, &snap.Skills); err != nil {
+			log.Printf("agent_snapshot %s: skills decode failed: %v", a.ID, err)
+		}
+	}
+	if len(a.Commands) > 0 {
+		if err := json.Unmarshal(a.Commands, &snap.Commands); err != nil {
+			log.Printf("agent_snapshot %s: commands decode failed: %v", a.ID, err)
+		}
+	}
+	if len(a.Subagents) > 0 {
+		if err := json.Unmarshal(a.Subagents, &snap.Subagents); err != nil {
+			log.Printf("agent_snapshot %s: subagents decode failed: %v", a.ID, err)
+		}
+	}
+	if len(a.Hooks) > 0 && !isEmptyJSONObject(a.Hooks) {
+		snap.Hooks = json.RawMessage(a.Hooks)
 	}
 	return json.Marshal(snap)
+}
+
+// isEmptyJSONObject reports whether raw decodes (after whitespace) to {}.
+// Avoids a json.Unmarshal in the common-case "DB default" path.
+func isEmptyJSONObject(raw []byte) bool {
+	sawOpen := false
+	for _, b := range raw {
+		switch b {
+		case ' ', '\t', '\n', '\r':
+			continue
+		case '{':
+			if sawOpen {
+				return false
+			}
+			sawOpen = true
+		case '}':
+			return sawOpen
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // marshalSkillsJSON encodes the skill list for the agent.skills JSONB column.
@@ -116,6 +172,41 @@ func marshalSkillsJSON(skills []SkillInput) ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// marshalCommandsJSON / marshalSubagentsJSON: same shape and rules as
+// marshalSkillsJSON — nil/empty → "[]" to satisfy the NOT NULL JSONB default.
+func marshalCommandsJSON(in []CommandInput) ([]byte, error) {
+	if len(in) == 0 {
+		return []byte("[]"), nil
+	}
+	out := make([]protocol.CommandSpec, len(in))
+	for i, c := range in {
+		out[i] = protocol.CommandSpec{Name: c.Name, Description: c.Description, Content: c.Content}
+	}
+	return json.Marshal(out)
+}
+
+func marshalSubagentsJSON(in []SubagentInput) ([]byte, error) {
+	if len(in) == 0 {
+		return []byte("[]"), nil
+	}
+	out := make([]protocol.SubagentSpec, len(in))
+	for i, s := range in {
+		out[i] = protocol.SubagentSpec{Name: s.Name, Description: s.Description, Content: s.Content}
+	}
+	return json.Marshal(out)
+}
+
+// marshalHooksJSON normalizes the hooks blob for storage. nil/empty raw
+// becomes "{}" to satisfy NOT NULL DEFAULT '{}'. A non-empty raw is stored
+// verbatim — validateHooks has already enforced "must be a JSON object" by
+// the time we get here.
+func marshalHooksJSON(raw json.RawMessage) []byte {
+	if len(raw) == 0 {
+		return []byte("{}")
+	}
+	return []byte(raw)
+}
+
 type AgentInput struct {
 	WorkspaceID  uuid.UUID
 	RuntimeID    uuid.UUID
@@ -129,7 +220,27 @@ type AgentInput struct {
 	CustomArgs   []string
 	MCPConfig    map[string]any
 	Skills       []SkillInput
-	PluginName   string
+	Commands     []CommandInput
+	Subagents    []SubagentInput
+	// Hooks is the verbatim hooks.json blob. nil = leave the DB at the
+	// "{}" default; a non-empty JSON object is stored as-is. See
+	// validateHooks for the (small) checks we apply.
+	Hooks      json.RawMessage
+	PluginName string
+}
+
+// CommandInput / SubagentInput mirror protocol.{Command,Subagent}Spec on
+// the service side so handler code can pass through transparently.
+type CommandInput struct {
+	Name        string
+	Description string
+	Content     string
+}
+
+type SubagentInput struct {
+	Name        string
+	Description string
+	Content     string
 }
 
 type Agent struct {
@@ -180,7 +291,19 @@ func (a *Agent) Create(ctx context.Context, caller uuid.UUID, in AgentInput) (db
 	if err := validateAgentEnv(in.CustomEnv); err != nil {
 		return dbgen.Agent{}, err
 	}
+	if err := validateMCPConfig(in.MCPConfig); err != nil {
+		return dbgen.Agent{}, err
+	}
 	if err := validateSkills(in.Skills); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := validateCommands(in.Commands); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := validateSubagents(in.Subagents); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := validateHooks(in.Hooks); err != nil {
 		return dbgen.Agent{}, err
 	}
 	if err := validatePluginName(in.PluginName); err != nil {
@@ -211,6 +334,15 @@ func (a *Agent) Create(ctx context.Context, caller uuid.UUID, in AgentInput) (db
 	if err != nil {
 		return dbgen.Agent{}, err
 	}
+	commandsJSON, err := marshalCommandsJSON(in.Commands)
+	if err != nil {
+		return dbgen.Agent{}, err
+	}
+	subagentsJSON, err := marshalSubagentsJSON(in.Subagents)
+	if err != nil {
+		return dbgen.Agent{}, err
+	}
+	hooksJSON := marshalHooksJSON(in.Hooks)
 
 	row, err := a.q.CreateAgent(ctx, dbgen.CreateAgentParams{
 		WorkspaceID:  in.WorkspaceID,
@@ -226,6 +358,9 @@ func (a *Agent) Create(ctx context.Context, caller uuid.UUID, in AgentInput) (db
 		McpConfig:    mcpJSON,
 		Skills:       skillsJSON,
 		PluginName:   textOrNull(in.PluginName),
+		Commands:     commandsJSON,
+		Subagents:    subagentsJSON,
+		Hooks:        hooksJSON,
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -271,7 +406,19 @@ func (a *Agent) Update(ctx context.Context, caller, agentID uuid.UUID, in AgentI
 	if err := validateAgentEnv(in.CustomEnv); err != nil {
 		return dbgen.Agent{}, err
 	}
+	if err := validateMCPConfig(in.MCPConfig); err != nil {
+		return dbgen.Agent{}, err
+	}
 	if err := validateSkills(in.Skills); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := validateCommands(in.Commands); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := validateSubagents(in.Subagents); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := validateHooks(in.Hooks); err != nil {
 		return dbgen.Agent{}, err
 	}
 	if err := validatePluginName(in.PluginName); err != nil {
@@ -302,6 +449,15 @@ func (a *Agent) Update(ctx context.Context, caller, agentID uuid.UUID, in AgentI
 	if err != nil {
 		return dbgen.Agent{}, err
 	}
+	commandsJSON, err := marshalCommandsJSON(in.Commands)
+	if err != nil {
+		return dbgen.Agent{}, err
+	}
+	subagentsJSON, err := marshalSubagentsJSON(in.Subagents)
+	if err != nil {
+		return dbgen.Agent{}, err
+	}
+	hooksJSON := marshalHooksJSON(in.Hooks)
 	return a.q.UpdateAgent(ctx, dbgen.UpdateAgentParams{
 		ID:           agentID,
 		Name:         in.Name,
@@ -314,6 +470,9 @@ func (a *Agent) Update(ctx context.Context, caller, agentID uuid.UUID, in AgentI
 		McpConfig:    mcpJSON,
 		Skills:       skillsJSON,
 		PluginName:   textOrNull(in.PluginName),
+		Commands:     commandsJSON,
+		Subagents:    subagentsJSON,
+		Hooks:        hooksJSON,
 	})
 }
 

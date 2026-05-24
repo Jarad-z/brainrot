@@ -29,8 +29,8 @@ const createAgent = `-- name: CreateAgent :one
 INSERT INTO agent (
   workspace_id, runtime_id, handle, name, avatar_url,
   description, instructions, model, custom_env, custom_args, mcp_config, skills,
-  plugin_name
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+  plugin_name, commands, subagents, hooks
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
 RETURNING id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills, plugin_name, commands, subagents, hooks, visibility, published_at
 `
 
@@ -48,6 +48,9 @@ type CreateAgentParams struct {
 	McpConfig    []byte      `json:"mcp_config"`
 	Skills       []byte      `json:"skills"`
 	PluginName   pgtype.Text `json:"plugin_name"`
+	Commands     []byte      `json:"commands"`
+	Subagents    []byte      `json:"subagents"`
+	Hooks        []byte      `json:"hooks"`
 }
 
 func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error) {
@@ -65,6 +68,9 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		arg.McpConfig,
 		arg.Skills,
 		arg.PluginName,
+		arg.Commands,
+		arg.Subagents,
+		arg.Hooks,
 	)
 	var i Agent
 	err := row.Scan(
@@ -224,6 +230,7 @@ UPDATE agent
    SET name = $2, avatar_url = $3, description = $4, instructions = $5,
        model = $6, custom_env = $7, custom_args = $8, mcp_config = $9,
        skills = $10, plugin_name = $11,
+       commands = $12, subagents = $13, hooks = $14,
        updated_at = now()
  WHERE id = $1
 RETURNING id, workspace_id, runtime_id, handle, name, avatar_url, description, instructions, backend_type, model, custom_env, custom_args, mcp_config, archived, created_at, updated_at, skills, plugin_name, commands, subagents, hooks, visibility, published_at
@@ -241,6 +248,9 @@ type UpdateAgentParams struct {
 	McpConfig    []byte      `json:"mcp_config"`
 	Skills       []byte      `json:"skills"`
 	PluginName   pgtype.Text `json:"plugin_name"`
+	Commands     []byte      `json:"commands"`
+	Subagents    []byte      `json:"subagents"`
+	Hooks        []byte      `json:"hooks"`
 }
 
 func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent, error) {
@@ -256,6 +266,9 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent
 		arg.McpConfig,
 		arg.Skills,
 		arg.PluginName,
+		arg.Commands,
+		arg.Subagents,
+		arg.Hooks,
 	)
 	var i Agent
 	err := row.Scan(

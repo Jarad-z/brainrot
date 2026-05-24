@@ -1,6 +1,10 @@
 package protocol
 
-import "github.com/google/uuid"
+import (
+	"encoding/json"
+
+	"github.com/google/uuid"
+)
 
 // ClaimedTask is what server returns from /api/daemon/claim.
 type ClaimedTask struct {
@@ -24,7 +28,16 @@ type AgentSnapshot struct {
 	CustomArgs   []string          `json:"custom_args"`
 	MCPConfig    map[string]any    `json:"mcp_config"`
 	Skills       []SkillSpec       `json:"skills,omitempty"`
-	PluginName   string            `json:"plugin_name,omitempty"`
+	Commands     []CommandSpec     `json:"commands,omitempty"`
+	Subagents    []SubagentSpec    `json:"subagents,omitempty"`
+	// Hooks is the verbatim hooks.json blob (must decode to a JSON object).
+	// Daemon-side it is written to <plugin>/hooks/hooks.json without semantic
+	// validation — owner self-responsibility model (agent owner == runtime
+	// owner today, so any command in here runs on their own daemon host).
+	// A future PluginHub / cross-user install path will need a different
+	// trust model before relaxing this assumption.
+	Hooks      json.RawMessage `json:"hooks,omitempty"`
+	PluginName string          `json:"plugin_name,omitempty"`
 }
 
 // SkillSpec is a single agent-scoped skill bundle. The daemon materializes
@@ -32,6 +45,24 @@ type AgentSnapshot struct {
 // inside a per-(card, agent) plugin tree, which the CLI loads explicitly
 // via --plugin-dir under --bare mode (auto-discovery is off by design).
 type SkillSpec struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Content     string `json:"content"`
+}
+
+// CommandSpec is a single agent-scoped slash command. Materialized as
+// <plugin>/commands/<name>.md. Content is the full markdown including any
+// frontmatter (daemon does not parse it).
+type CommandSpec struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Content     string `json:"content"`
+}
+
+// SubagentSpec is a single agent-scoped subagent. Materialized as
+// <plugin>/agents/<name>.md. Content is the full markdown including the
+// frontmatter (model, tools, description) — daemon does not parse.
+type SubagentSpec struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Content     string `json:"content"`
