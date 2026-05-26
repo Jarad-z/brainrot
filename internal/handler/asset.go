@@ -50,6 +50,23 @@ func (h *AssetHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, row)
 }
 
+// Delete removes a single asset (DB row + blob). Body is empty.
+// Returns 204 on success. Failures from service.Delete (not found,
+// forbidden) are mapped to 403 — same coarse mapping as Upload.
+func (h *AssetHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	aid, err := uuid.Parse(chi.URLParam(r, "asset_id"))
+	if err != nil {
+		http.Error(w, "bad asset_id", http.StatusBadRequest)
+		return
+	}
+	caller := middleware.MustUserID(r.Context())
+	if err := h.Svc.Delete(r.Context(), caller, aid); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // Download streams a single asset to a logged-in user. Used by the desktop
 // shell (Electron downloads to a cache and opens with the system's default
 // application) and by browsers that hit the URL directly.

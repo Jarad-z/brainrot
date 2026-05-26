@@ -21,6 +21,7 @@ const (
 	MessageAppended   = "message.appended"
 	RunCompleted      = "run.completed"
 	AssetAdded        = "asset.added"
+	AssetDeleted      = "asset.deleted"
 	ArtifactAdded     = "artifact.added"
 	ApprovalRequested = "approval.requested"
 	ApprovalDecided   = "approval.decided"

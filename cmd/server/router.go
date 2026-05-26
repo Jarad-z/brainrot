@@ -138,6 +138,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Get("/tasks/{task_id}/runs", (&handler.RunsHandler{Svc: d.Run, Gap: gh}).List)
 			r.Get("/tasks/{task_id}/approvals", gh.ListTaskApprovals)
 			r.Post("/projects/{project_id}/assets", asth.Upload)
+				r.Delete("/projects/{project_id}/assets/{asset_id}", asth.Delete)
 			r.Post("/approvals/{approval_id}/decide", aph.Decide)
 
 			// Agent marketplace
