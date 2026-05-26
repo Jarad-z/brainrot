@@ -48,6 +48,21 @@ func (h *TaskHandler) List(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rows)
 }
 
+func (h *TaskHandler) Get(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "task_id"))
+	if err != nil {
+		http.Error(w, "bad task_id", http.StatusBadRequest)
+		return
+	}
+	caller := middleware.MustUserID(r.Context())
+	row, err := h.Svc.Get(r.Context(), caller, id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, row)
+}
+
 type patchTaskReq struct {
 	Status *string `json:"status,omitempty"`
 }

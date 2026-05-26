@@ -14,7 +14,10 @@ type Querier interface {
 	AddMember(ctx context.Context, arg AddMemberParams) error
 	AppendPromotedAgent(ctx context.Context, arg AppendPromotedAgentParams) error
 	ArchiveAgent(ctx context.Context, id uuid.UUID) error
+	ArchivePlugin(ctx context.Context, id uuid.UUID) error
 	ArchiveProject(ctx context.Context, id uuid.UUID) error
+	// Agent plugin (attach) =======================================================
+	AttachPluginToAgent(ctx context.Context, arg AttachPluginToAgentParams) (AgentPlugin, error)
 	CancelActiveRunForCard(ctx context.Context, taskCardID uuid.UUID) (CancelActiveRunForCardRow, error)
 	ClaimPendingTasks(ctx context.Context, arg ClaimPendingTasksParams) ([]AgentTaskQueue, error)
 	ClearMessageQueued(ctx context.Context, id uuid.UUID) error
@@ -29,7 +32,14 @@ type Querier interface {
 	CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error)
 	CreateAgentInstall(ctx context.Context, arg CreateAgentInstallParams) (AgentInstall, error)
 	CreateApproval(ctx context.Context, arg CreateApprovalParams) (ApprovalRequest, error)
+	CreateAuthToken(ctx context.Context, arg CreateAuthTokenParams) (AuthToken, error)
 	CreateInstallToken(ctx context.Context, arg CreateInstallTokenParams) error
+	// Plugin CRUD =================================================================
+	CreatePlugin(ctx context.Context, arg CreatePluginParams) (Plugin, error)
+	// Plugin install ==============================================================
+	CreatePluginInstall(ctx context.Context, arg CreatePluginInstallParams) (PluginInstall, error)
+	// Plugin version ==============================================================
+	CreatePluginVersion(ctx context.Context, arg CreatePluginVersionParams) (PluginVersion, error)
 	CreateProject(ctx context.Context, arg CreateProjectParams) (Project, error)
 	CreateRuntime(ctx context.Context, arg CreateRuntimeParams) (AgentRuntime, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (UserSession, error)
@@ -43,10 +53,12 @@ type Querier interface {
 	DeleteExpiredSessions(ctx context.Context) error
 	DeleteInvitationsBetweenUsers(ctx context.Context, arg DeleteInvitationsBetweenUsersParams) error
 	DeleteMember(ctx context.Context, arg DeleteMemberParams) error
+	DeletePluginInstall(ctx context.Context, arg DeletePluginInstallParams) (int64, error)
 	DeleteRelationship(ctx context.Context, arg DeleteRelationshipParams) error
 	DeleteSession(ctx context.Context, tokenHash string) error
 	DeleteTaskCard(ctx context.Context, id uuid.UUID) error
 	DeleteWorkspaceInvitation(ctx context.Context, id uuid.UUID) error
+	DetachPluginFromAgent(ctx context.Context, arg DetachPluginFromAgentParams) error
 	EnqueueTask(ctx context.Context, arg EnqueueTaskParams) (AgentTaskQueue, error)
 	FinishRun(ctx context.Context, arg FinishRunParams) error
 	// Returns the (workspace, user)'s active runtime if it exists. Used by
@@ -58,6 +70,7 @@ type Querier interface {
 	GetApproval(ctx context.Context, id uuid.UUID) (ApprovalRequest, error)
 	GetArtifact(ctx context.Context, id uuid.UUID) (Artifact, error)
 	GetAsset(ctx context.Context, id uuid.UUID) (Asset, error)
+	GetAuthTokenByHash(ctx context.Context, tokenHash string) (AuthToken, error)
 	GetConversation(ctx context.Context, id uuid.UUID) (Conversation, error)
 	// Used by mention validation: resolve "@handle" within a workspace to an install row
 	// where COALESCE(alias_handle, source_agent.handle) = $2.
@@ -66,6 +79,18 @@ type Querier interface {
 	GetMessage(ctx context.Context, id uuid.UUID) (Message, error)
 	GetMessagesBefore(ctx context.Context, arg GetMessagesBeforeParams) ([]DirectMessage, error)
 	GetOrCreateConversation(ctx context.Context, arg GetOrCreateConversationParams) (Conversation, error)
+	GetPlugin(ctx context.Context, id uuid.UUID) (Plugin, error)
+	GetPluginByOwnerAndName(ctx context.Context, arg GetPluginByOwnerAndNameParams) (Plugin, error)
+	GetPluginInstall(ctx context.Context, id uuid.UUID) (PluginInstall, error)
+	GetPluginInstallByWsAndSource(ctx context.Context, arg GetPluginInstallByWsAndSourceParams) (PluginInstall, error)
+	GetPluginVersion(ctx context.Context, id uuid.UUID) (PluginVersion, error)
+	// Used by daemon blob download: only returns the version if some plugin_install
+	// in the runtime's workspace references the underlying plugin. Prevents a
+	// daemon registered to workspace A from pulling private plugin blobs from
+	// workspace B by guessing version_ids. Public plugins are NOT special-cased
+	// here on purpose — a runtime should only fetch zips for plugins its
+	// workspace has actually installed; daemon code doesn't need browse access.
+	GetPluginVersionForRuntime(ctx context.Context, arg GetPluginVersionForRuntimeParams) (PluginVersion, error)
 	GetProject(ctx context.Context, id uuid.UUID) (Project, error)
 	GetPublicAgent(ctx context.Context, id uuid.UUID) (GetPublicAgentRow, error)
 	GetRelationship(ctx context.Context, arg GetRelationshipParams) (UserRelationship, error)
@@ -84,17 +109,28 @@ type Querier interface {
 	InsertDirectMessage(ctx context.Context, arg InsertDirectMessageParams) (DirectMessage, error)
 	InsertSystemMessage(ctx context.Context, arg InsertSystemMessageParams) (Message, error)
 	InsertUserMessage(ctx context.Context, arg InsertUserMessageParams) (Message, error)
+	ListAgentPlugins(ctx context.Context, agentID uuid.UUID) ([]ListAgentPluginsRow, error)
 	ListAgentsByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]Agent, error)
 	ListApprovalsByCard(ctx context.Context, taskCardID uuid.UUID) ([]ApprovalRequest, error)
 	ListApprovalsByWorkspace(ctx context.Context, arg ListApprovalsByWorkspaceParams) ([]ListApprovalsByWorkspaceRow, error)
 	ListArtifactsByCard(ctx context.Context, arg ListArtifactsByCardParams) ([]Artifact, error)
 	ListArtifactsByProject(ctx context.Context, arg ListArtifactsByProjectParams) ([]Artifact, error)
 	ListAssetsByProject(ctx context.Context, projectID uuid.UUID) ([]Asset, error)
+	ListAuthTokensByUser(ctx context.Context, userID uuid.UUID) ([]ListAuthTokensByUserRow, error)
 	ListBlockedByMe(ctx context.Context, dollar_1 uuid.UUID) ([]ListBlockedByMeRow, error)
 	ListConversationsForUser(ctx context.Context, dollar_1 uuid.UUID) ([]ListConversationsForUserRow, error)
 	// Used for handle-conflict detection at install time.
 	// Returns (handle_or_alias, kind) for everything that occupies a handle in this ws.
 	ListEffectiveHandlesInWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]ListEffectiveHandlesInWorkspaceRow, error)
+	// Daemon overlay query: for a given agent, return the enabled plugins'
+	// effective version (pinned, else plugin.latest_version_id) plus checksum.
+	// The daemon uses this to assemble the overlay; returns one row per
+	// attached plugin with a resolved version OR an empty row when the plugin
+	// has no published version yet (latest_version_id IS NULL and pinned is null).
+	// Filters: agent has the plugin attached AND enabled, AND the source plugin
+	// itself isn't archived. An archived plugin must not silently keep flowing
+	// skill code into running agents — the owner archived it for a reason.
+	ListEffectivePluginsForAgent(ctx context.Context, agentID uuid.UUID) ([]ListEffectivePluginsForAgentRow, error)
 	ListFriends(ctx context.Context, dollar_1 uuid.UUID) ([]ListFriendsRow, error)
 	ListIncomingInvitations(ctx context.Context, inviteeUserID uuid.UUID) ([]ListIncomingInvitationsRow, error)
 	ListIncomingPendingRequests(ctx context.Context, dollar_1 uuid.UUID) ([]ListIncomingPendingRequestsRow, error)
@@ -103,6 +139,9 @@ type Querier interface {
 	ListMessagesByCard(ctx context.Context, taskCardID uuid.UUID) ([]Message, error)
 	ListMessagesByCardPaged(ctx context.Context, arg ListMessagesByCardPagedParams) ([]Message, error)
 	ListPendingApprovalsForUser(ctx context.Context, userID uuid.UUID) ([]ListPendingApprovalsForUserRow, error)
+	ListPluginInstallsByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]ListPluginInstallsByWorkspaceRow, error)
+	ListPluginVersions(ctx context.Context, pluginID uuid.UUID) ([]PluginVersion, error)
+	ListPluginsByOwner(ctx context.Context, ownerWorkspaceID uuid.UUID) ([]Plugin, error)
 	ListProjectsByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]Project, error)
 	ListRunsByCard(ctx context.Context, taskCardID uuid.UUID) ([]AgentTaskQueue, error)
 	ListRuntimesByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]AgentRuntime, error)
@@ -128,12 +167,17 @@ type Querier interface {
 	NextQueuedMessage(ctx context.Context, taskCardID uuid.UUID) (Message, error)
 	NextSeqForRun(ctx context.Context, taskRunID *uuid.UUID) (int32, error)
 	PublishAgent(ctx context.Context, arg PublishAgentParams) error
+	PublishPlugin(ctx context.Context, id uuid.UUID) (Plugin, error)
 	// When the same user re-registers from the same machine (lost credentials,
 	// desktop reinstall, etc.), keep the existing runtime row so agents pinned to
 	// it keep working — just rotate the secret and refresh host/os/arch.
 	ReplaceRuntimeSecret(ctx context.Context, arg ReplaceRuntimeSecretParams) (AgentRuntime, error)
+	RevokeAuthToken(ctx context.Context, arg RevokeAuthTokenParams) (int64, error)
 	RevokeRuntime(ctx context.Context, id uuid.UUID) error
+	// Marketplace =================================================================
+	SearchMarketplacePlugins(ctx context.Context, arg SearchMarketplacePluginsParams) ([]Plugin, error)
 	SearchPublicAgents(ctx context.Context, arg SearchPublicAgentsParams) ([]SearchPublicAgentsRow, error)
+	SetAgentPluginEnabled(ctx context.Context, arg SetAgentPluginEnabledParams) error
 	SetArtifactExcluded(ctx context.Context, arg SetArtifactExcludedParams) error
 	SetRelationshipAccepted(ctx context.Context, arg SetRelationshipAcceptedParams) error
 	SetRunAwaitingApproval(ctx context.Context, id uuid.UUID) error
@@ -142,10 +186,14 @@ type Querier interface {
 	SetRuntimeOnline(ctx context.Context, arg SetRuntimeOnlineParams) error
 	SweepStaleRuns(ctx context.Context) ([]SweepStaleRunsRow, error)
 	TimeoutExpiredApprovals(ctx context.Context) ([]TimeoutExpiredApprovalsRow, error)
+	TouchAuthTokenLastUsed(ctx context.Context, id uuid.UUID) error
 	TouchConversationLastMessageAt(ctx context.Context, id uuid.UUID) error
 	UnpublishAgent(ctx context.Context, id uuid.UUID) error
+	UnpublishPlugin(ctx context.Context, id uuid.UUID) (Plugin, error)
 	UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent, error)
 	UpdateMemberRole(ctx context.Context, arg UpdateMemberRoleParams) error
+	UpdatePluginDescription(ctx context.Context, arg UpdatePluginDescriptionParams) (Plugin, error)
+	UpdatePluginLatestVersion(ctx context.Context, arg UpdatePluginLatestVersionParams) error
 	UpdateRuntimeHeartbeat(ctx context.Context, arg UpdateRuntimeHeartbeatParams) error
 	UpdateTaskCardMeta(ctx context.Context, arg UpdateTaskCardMetaParams) error
 	UpdateTaskCardStatus(ctx context.Context, arg UpdateTaskCardStatusParams) error

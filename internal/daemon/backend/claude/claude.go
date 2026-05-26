@@ -88,6 +88,14 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 		args = append(args, "--plugin-dir", pluginDir)
 	}
 
+	// Always write the per-task context file so the agent can resolve the
+	// current task IDs via grep even when no plugins are overlaid. See spec
+	// rev2 §3.4 invariant #5: env var propagation under --bare is unreliable.
+	if err := writeTaskContext(workdir, task); err != nil {
+		// Non-fatal: agent can still run, just without the convenience file.
+		log.Printf("writeTaskContext: %v", err)
+	}
+
 	cmd := exec.CommandContext(ctx, c.BinaryPath, args...)
 	cmd.Dir = workdir
 	baseEnv := isolateClaudeEnv(os.Environ(), isolatedHome)
@@ -418,11 +426,19 @@ func writeAgentPlugin(homeDir string, task backend.Task) (string, error) {
 
 	hasMCP := len(task.MCPConfig) > 0
 	hasHooks := len(task.Hooks) > 0 && !rawIsEmptyJSONObject(task.Hooks)
+	hasPlugins := false
+	for _, p := range task.Plugins {
+		if p.CachedZipPath != "" {
+			hasPlugins = true
+			break
+		}
+	}
 	hasAnything := len(task.Skills) > 0 ||
 		len(task.Commands) > 0 ||
 		len(task.Subagents) > 0 ||
 		hasHooks ||
-		hasMCP
+		hasMCP ||
+		hasPlugins
 	if !hasAnything {
 		return "", nil
 	}
@@ -534,6 +550,13 @@ func writeAgentPlugin(homeDir string, task backend.Task) (string, error) {
 		if err := os.WriteFile(filepath.Join(hooksRoot, "hooks.json"), []byte(task.Hooks), 0o600); err != nil {
 			return "", err
 		}
+	}
+
+	// Plugin overlay on top of agent intrinsics. Per spec rev2 §3.4:
+	// agent intrinsics win on name conflict; between plugins, first-attached
+	// wins; namespace prefix '<plugin>__' on disk; hooks concatenated.
+	if err := overlayPlugins(pluginRoot, task.Plugins); err != nil {
+		return "", err
 	}
 
 	return pluginRoot, nil

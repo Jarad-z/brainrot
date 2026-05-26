@@ -46,6 +46,13 @@ type AgentInstall struct {
 	InstalledAt   time.Time   `json:"installed_at"`
 }
 
+type AgentPlugin struct {
+	AgentID         uuid.UUID `json:"agent_id"`
+	PluginInstallID uuid.UUID `json:"plugin_install_id"`
+	Enabled         bool      `json:"enabled"`
+	AttachedAt      time.Time `json:"attached_at"`
+}
+
 type AgentRuntime struct {
 	ID            uuid.UUID   `json:"id"`
 	WorkspaceID   uuid.UUID   `json:"workspace_id"`
@@ -131,6 +138,18 @@ type Asset struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+type AuthToken struct {
+	ID         uuid.UUID  `json:"id"`
+	UserID     uuid.UUID  `json:"user_id"`
+	Name       string     `json:"name"`
+	TokenHash  string     `json:"token_hash"`
+	Prefix     string     `json:"prefix"`
+	ExpiresAt  *time.Time `json:"expires_at"`
+	RevokedAt  *time.Time `json:"revoked_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+	CreatedAt  time.Time  `json:"created_at"`
+}
+
 type Conversation struct {
 	ID            uuid.UUID  `json:"id"`
 	UserLo        uuid.UUID  `json:"user_lo"`
@@ -173,6 +192,38 @@ type Message struct {
 	Seq           pgtype.Int4 `json:"seq"`
 	Metadata      []byte      `json:"metadata"`
 	CreatedAt     time.Time   `json:"created_at"`
+}
+
+type Plugin struct {
+	ID               uuid.UUID  `json:"id"`
+	OwnerWorkspaceID uuid.UUID  `json:"owner_workspace_id"`
+	Name             string     `json:"name"`
+	Description      string     `json:"description"`
+	LatestVersionID  *uuid.UUID `json:"latest_version_id"`
+	Visibility       string     `json:"visibility"`
+	PublishedAt      *time.Time `json:"published_at"`
+	Archived         bool       `json:"archived"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+}
+
+type PluginInstall struct {
+	ID              uuid.UUID  `json:"id"`
+	WorkspaceID     uuid.UUID  `json:"workspace_id"`
+	SourcePluginID  uuid.UUID  `json:"source_plugin_id"`
+	PinnedVersionID *uuid.UUID `json:"pinned_version_id"`
+	InstalledBy     *uuid.UUID `json:"installed_by"`
+	InstalledAt     time.Time  `json:"installed_at"`
+}
+
+type PluginVersion struct {
+	ID             uuid.UUID `json:"id"`
+	PluginID       uuid.UUID `json:"plugin_id"`
+	Version        string    `json:"version"`
+	Manifest       []byte    `json:"manifest"`
+	BlobID         uuid.UUID `json:"blob_id"`
+	ChecksumSha256 string    `json:"checksum_sha256"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 type Project struct {

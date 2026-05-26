@@ -65,6 +65,7 @@ func main() {
 	convSvc := service.NewConversation(pool, q, bus, frSvc)
 	wiSvc := service.NewWorkspaceInvitation(pool, q, bus, wsSvc, frSvc)
 	mpSvc := service.NewMarketplace(pool, q, bus, wsSvc, agSvc)
+	plgSvc := service.NewPluginService(pool, q, bs, wsSvc)
 	sweeper := service.NewSweeper(pool, q, bus, &notifier, apSvc)
 	go sweeper.Run(ctx)
 
@@ -85,6 +86,7 @@ func main() {
 		Conversation:        convSvc,
 		WorkspaceInvitation: wiSvc,
 		Marketplace:         mpSvc,
+		Plugin:              plgSvc,
 		BrowserHub:          rtHub,
 		DaemonHub:           dHub,
 		OnWakeup:            notifier.Wakeup,

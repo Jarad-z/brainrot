@@ -63,6 +63,64 @@ POST /api/v1/auth/logout
 
 - `204` 清空 cookie。
 
+### Personal Access Tokens (PATs)
+
+PAT 是给 `brainrot` CLI / 外部脚本用的长寿 Bearer 凭证。在浏览器里登录后通过 web UI 或 `brainrot auth tokens create` 创建一条 PAT，之后所有非浏览器调用都用：
+
+```
+Authorization: Bearer brp_<random-base64url>
+```
+
+PAT 拥有签发者的全部权限（同 session 等价 RBAC），所以泄漏视同登录态泄漏，按需 `revoke`。**PAT 不能用来 mint / list / revoke 其它 PAT**——这条路径只接受 session cookie，防止"PAT 被偷 → 偷者用它生新 PAT 持续访问"。
+
+#### 创建 PAT（仅 session）
+
+```
+POST /api/v1/auth/tokens          （需要 session cookie）
+Content-Type: application/json
+
+{ "name": "laptop CLI", "expires_at": "2027-05-26T00:00:00Z" }
+```
+
+- `name` 必填，自由文本，用于日后列表辨识。
+- `expires_at` 可选；省略 → 永不过期；非法时间或过去时间 → `400`。
+- `201` → `{ id, name, prefix, expires_at, revoked_at, last_used_at, created_at, token }`
+  - **`token` 字段是唯一一次明文返回 PAT 的地方**，后续任何接口都查不到明文。客户端必须立即保存。
+  - `prefix` 是 PAT 去掉 `brp_` 后取前 8 字符，便于 UI / 日志识别。
+- `400` body 非法 / name 空。
+- `403` 调用来源是 PAT（PAT 不能 mint PAT）。
+
+#### 列出我的 PAT（仅 session）
+
+```
+GET /api/v1/auth/tokens           （需要 session cookie）
+```
+
+- `200` → `PATSummary[]`（`id, name, prefix, expires_at, revoked_at, last_used_at, created_at`），按 `created_at DESC`，**永不**包含明文 / hash。
+- `403` 调用来源是 PAT。
+
+#### 撤销 PAT（仅 session）
+
+```
+DELETE /api/v1/auth/tokens/{id}   （需要 session cookie）
+```
+
+- `204` 已撤销（幂等：再次撤销同一条返回同样的 204）。
+- `400` id 非法。
+- `403` 调用来源是 PAT。
+- `404` 该 PAT 不存在或不属于当前用户。
+
+#### 用 PAT 调其它接口
+
+```
+GET /api/v1/me
+Authorization: Bearer brp_abc123...
+```
+
+- 任何接受 session 的接口都同时接受 PAT（除 `POST/GET/DELETE /api/v1/auth/tokens` 这三条）。
+- PAT 失效（撤销 / 过期）→ `401 unauthorized`，body 文本与 session 失效一致。
+- 每次成功使用会异步更新 `last_used_at`，不阻塞响应。
+
 ---
 
 ## 工作区

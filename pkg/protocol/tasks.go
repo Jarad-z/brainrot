@@ -31,6 +31,28 @@ type ClaimedTask struct {
 	// OWN artifacts are included too (semantics A — agents see the full
 	// project memory, not "everyone else's stuff").
 	Artifacts []ArtifactRef `json:"artifacts"`
+	// Plugins is the set of plugins attached to this agent that the daemon
+	// must overlay onto its .brainrot-plugin/ tree (alongside the agent's
+	// own intrinsics in AgentSnapshot.Skills/Commands/...). Daemon fetches
+	// each version's zip via GET /api/daemon/plugins/{ver_id}/blob and
+	// verifies sha256 against ChecksumSHA256 before unpacking. Empty slice
+	// means no plugins attached → daemon writes only the agent intrinsics
+	// (existing behaviour).
+	Plugins []PluginAttachment `json:"plugins"`
+}
+
+// PluginAttachment is the per-task projection of one row of agent_plugin
+// JOIN plugin_install JOIN plugin_version. Carries everything the daemon
+// needs to fetch + verify + overlay the plugin without further DB calls.
+// PluginName is the manifest "name" (matches plugin.json), used as the
+// namespace prefix for skill / command / subagent disk paths.
+type PluginAttachment struct {
+	PluginID       uuid.UUID       `json:"plugin_id"`
+	VersionID      uuid.UUID       `json:"version_id"`
+	PluginName     string          `json:"plugin_name"`
+	Version        string          `json:"version"`
+	Manifest       json.RawMessage `json:"manifest"`
+	ChecksumSHA256 string          `json:"checksum_sha256"`
 }
 
 // AssetRef is the manifest entry for a single project asset. Carries only

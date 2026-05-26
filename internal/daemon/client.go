@@ -124,6 +124,14 @@ func (c *Client) DownloadArtifact(ctx context.Context, artifactID uuid.UUID) (io
 	return c.downloadStream(ctx, path, "artifact", artifactID)
 }
 
+// DownloadPluginVersion streams the zip bytes of a plugin version. Used by
+// the daemon's plugin overlay step to materialize a plugin into the
+// per-task .brainrot-plugin/ tree. Same caller-closes + auth contract.
+func (c *Client) DownloadPluginVersion(ctx context.Context, versionID uuid.UUID) (io.ReadCloser, error) {
+	path := "/api/daemon/plugins/" + versionID.String() + "/blob"
+	return c.downloadStream(ctx, path, "plugin-version", versionID)
+}
+
 func (c *Client) downloadStream(ctx context.Context, path, kind string, id uuid.UUID) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", c.BaseURL+path, nil)
 	if err != nil {

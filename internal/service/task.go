@@ -55,6 +55,24 @@ func (s *Task) List(ctx context.Context, caller, projectID uuid.UUID) ([]dbgen.L
 	return s.q.ListTaskCardsByProject(ctx, projectID)
 }
 
+// Get returns a single task card. Caller must be a member of the project's
+// workspace. Used by the brainrot CLI's `task get` command and any future
+// consumer that wants a card by id without a project parameter.
+func (s *Task) Get(ctx context.Context, caller, taskID uuid.UUID) (dbgen.TaskCard, error) {
+	row, err := s.q.GetTaskCard(ctx, taskID)
+	if err != nil {
+		return dbgen.TaskCard{}, err
+	}
+	p, err := s.q.GetProject(ctx, row.ProjectID)
+	if err != nil {
+		return dbgen.TaskCard{}, err
+	}
+	if _, err := s.ws.RoleFor(ctx, p.WorkspaceID, caller); err != nil {
+		return dbgen.TaskCard{}, ErrForbidden
+	}
+	return row, nil
+}
+
 func (s *Task) SetStatus(ctx context.Context, caller, taskID uuid.UUID, status string) error {
 	row, err := s.q.GetTaskCard(ctx, taskID)
 	if err != nil {

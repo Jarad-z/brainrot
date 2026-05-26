@@ -318,6 +318,33 @@ func (s *Runtime) ClaimTasks(ctx context.Context, runtimeID uuid.UUID, max int32
 			}
 		}
 
+		// Attached plugins overlay (additive, on top of the agent's own
+		// skills/commands/subagents/hooks). Daemon pulls each version's
+		// zip via /api/daemon/plugins/{ver_id}/blob and verifies sha256.
+		// We use the existing in-process Queries — no extra round-trip.
+		var attachments []protocol.PluginAttachment
+		if pluginRows, perr := s.q.ListEffectivePluginsForAgent(ctx, r.AgentID); perr == nil && len(pluginRows) > 0 {
+			attachments = make([]protocol.PluginAttachment, 0, len(pluginRows))
+			for _, p := range pluginRows {
+				// version_id NULL means the plugin has been attached but has
+				// no resolved version yet (no published version, pinned was
+				// nil-ed out by SET NULL). Skip it — daemon can't materialize
+				// nothing, and the agent author/installer will see the empty
+				// "Attached plugins" entry in task_context.md.
+				if p.VersionID == nil {
+					continue
+				}
+				attachments = append(attachments, protocol.PluginAttachment{
+					PluginID:       p.PluginID,
+					VersionID:      *p.VersionID,
+					PluginName:     p.PluginName,
+					Version:        p.Version.String,
+					Manifest:       p.Manifest,
+					ChecksumSHA256: p.ChecksumSha256.String,
+				})
+			}
+		}
+
 		out = append(out, protocol.ClaimedTask{
 			RunID:         r.ID,
 			TaskCardID:    r.TaskCardID,
@@ -329,6 +356,7 @@ func (s *Runtime) ClaimTasks(ctx context.Context, runtimeID uuid.UUID, max int32
 			SessionID:     sessionID,
 			Assets:        assets,
 			Artifacts:     artifacts,
+			Plugins:       attachments,
 		})
 	}
 	return out, nil

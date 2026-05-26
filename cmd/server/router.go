@@ -31,6 +31,7 @@ type Deps struct {
 	Conversation        *service.Conversation
 	WorkspaceInvitation *service.WorkspaceInvitation
 	Marketplace         *service.Marketplace
+	Plugin              *service.PluginService
 	BrowserHub          *realtime.Hub
 	DaemonHub           *daemonws.Hub
 	OnCancelRun         func(runtimeID, runID uuid.UUID)
@@ -70,6 +71,8 @@ func newRouter(d Deps) *chi.Mux {
 	ch := &handler.ConversationHandler{Svc: d.Conversation}
 	ih := &handler.InvitationHandler{Svc: d.WorkspaceInvitation}
 	mph := &handler.MarketplaceHandler{Svc: d.Marketplace}
+	ath := &handler.AuthTokenHandler{Svc: d.Auth}
+	plh := &handler.PluginHandler{Svc: d.Plugin}
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Post("/auth/register", ah.Register)
@@ -80,6 +83,13 @@ func newRouter(d Deps) *chi.Mux {
 			r.Use(middleware.RequireSession(d.Auth))
 			r.Get("/me", ah.Me)
 			r.Get("/me/pending-approvals", gh.MyPendingApprovals)
+
+			// Personal Access Tokens (PATs) — session-only via IsAuthViaPAT guard
+			// inside the handler. CLI uses these tokens for subsequent requests.
+			r.Post("/auth/tokens", ath.Create)
+			r.Get("/auth/tokens", ath.List)
+			r.Delete("/auth/tokens/{id}", ath.Revoke)
+
 			r.Get("/workspaces", wh.List)
 			r.Post("/workspaces", wh.Create)
 			r.Get("/workspaces/{ws_id}", wh.Get)
@@ -130,6 +140,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Get("/projects/{project_id}/tasks", th.List)
 			r.Get("/projects/{project_id}/assets", asth.List)
 				r.Get("/projects/{project_id}/assets/{asset_id}", asth.Download)
+			r.Get("/tasks/{task_id}", th.Get)
 			r.Patch("/tasks/{task_id}", th.Patch)
 			r.Post("/tasks/{task_id}/cancel-run", th.CancelRun)
 			r.Get("/tasks/{task_id}/messages", gh.ListTaskMessagesPaged)
@@ -155,6 +166,26 @@ func newRouter(d Deps) *chi.Mux {
 			r.Post("/workspaces/{ws_id}/agent-installs", mph.Install)
 			r.Get("/workspaces/{ws_id}/agent-installs", mph.ListInstalls)
 			r.Delete("/workspaces/{ws_id}/agent-installs/{install_id}", mph.Uninstall)
+
+			// Plugin system (additive overlay on top of agent intrinsics).
+			//   - Author side: push / version / publish / unpublish
+			//   - Browse:      /marketplace/plugins
+			//   - Consumer:    workspace install + agent attach
+			r.Post("/workspaces/{ws_id}/plugins", plh.Push)
+			r.Get("/workspaces/{ws_id}/plugins", plh.ListByOwner)
+			r.Get("/plugins/{plugin_id}", plh.Get)
+			r.Get("/plugins/{plugin_id}/versions", plh.ListVersions)
+			r.Get("/plugins/{plugin_id}/versions/{ver_id}/download", plh.DownloadVersion)
+			r.Patch("/plugins/{plugin_id}/publish", plh.Publish)
+			r.Patch("/plugins/{plugin_id}/unpublish", plh.Unpublish)
+			r.Get("/marketplace/plugins", plh.Search)
+			r.Post("/workspaces/{ws_id}/plugin-installs", plh.Install)
+			r.Get("/workspaces/{ws_id}/plugin-installs", plh.ListInstalls)
+			r.Delete("/workspaces/{ws_id}/plugin-installs/{install_id}", plh.Uninstall)
+			r.Post("/agents/{agent_id}/plugins", plh.Attach)
+			r.Get("/agents/{agent_id}/plugins", plh.ListAgentPlugins)
+			r.Patch("/agents/{agent_id}/plugins/{install_id}", plh.SetAttachmentEnabled)
+			r.Delete("/agents/{agent_id}/plugins/{install_id}", plh.Detach)
 		})
 	})
 
@@ -178,6 +209,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Post("/runs/{run_id}/approvals", dh.RequestApproval)
 			r.Get("/projects/{project_id}/assets/{asset_id}", asth.DaemonDownload)
 			r.Get("/artifacts/{artifact_id}", arth.DaemonDownload)
+			r.Get("/plugins/{ver_id}/blob", plh.DaemonDownload)
 		})
 	})
 	return r

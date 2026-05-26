@@ -41,6 +41,35 @@ type Task struct {
 	// pattern as AssetsDir. Empty when the project has no artifacts yet
 	// or reconciliation failed.
 	ArtifactsDir string
+	// Plugins is the list of attached plugins the daemon must overlay on
+	// top of the agent's own Skills/Commands/Subagents/Hooks when writing
+	// .brainrot-plugin/. Each entry carries enough info to (a) fetch the
+	// zip from the server with sha256 verification, (b) unpack it under a
+	// namespaced prefix on disk, (c) record it in task_context.md.
+	Plugins []PluginAttachment
+	// ProjectID / WorkspaceID identifiers carried for task_context.md.
+	// (TaskCardID is already above; WorkspaceID too. ProjectID is the only
+	// new addition.)
+	ProjectID string
+}
+
+// PluginAttachment mirrors protocol.PluginAttachment daemon-side.
+// VersionID and PluginName are the two fields the daemon actually consumes
+// during overlay; the rest is metadata for task_context.md / logging.
+//
+// CachedZipPath is set by the daemon runner before invoking the backend:
+// the zip has been fetched and sha256-verified into the daemon-level cache,
+// and the backend simply reads this local file. Empty CachedZipPath means
+// the runner could not fetch (network error, server returned 404) — the
+// backend should log + skip this entry, not fail the whole task.
+type PluginAttachment struct {
+	PluginID       string
+	VersionID      string
+	PluginName     string
+	Version        string
+	Manifest       json.RawMessage
+	ChecksumSHA256 string
+	CachedZipPath  string
 }
 
 // SkillSpec mirrors protocol.SkillSpec on the daemon side so backend
