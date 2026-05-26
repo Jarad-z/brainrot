@@ -98,6 +98,31 @@ func (a *Artifact) Get(ctx context.Context, caller, artifactID uuid.UUID) (dbgen
 	return art, nil
 }
 
+// GetForDaemon is the daemon-scoped counterpart to Get: no caller-role
+// check, but enforces that the artifact's project lives in the runtime's
+// workspace and returns a streaming blob handle. Mirrors Asset.GetForDaemon.
+func (a *Artifact) GetForDaemon(ctx context.Context, runtimeWorkspaceID, artifactID uuid.UUID) (dbgen.Artifact, io.ReadCloser, error) {
+	art, err := a.q.GetArtifact(ctx, artifactID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dbgen.Artifact{}, nil, errors.New("artifact not found")
+		}
+		return dbgen.Artifact{}, nil, err
+	}
+	proj, err := a.q.GetProject(ctx, art.ProjectID)
+	if err != nil {
+		return dbgen.Artifact{}, nil, err
+	}
+	if proj.WorkspaceID != runtimeWorkspaceID {
+		return dbgen.Artifact{}, nil, errors.New("artifact belongs to a different workspace")
+	}
+	rc, err := a.bs.Get(ctx, art.BlobKey)
+	if err != nil {
+		return dbgen.Artifact{}, nil, err
+	}
+	return art, rc, nil
+}
+
 // SetExcluded toggles artifact.excluded. Owner+editor only; viewer → ErrForbidden;
 // unknown artifact → "artifact not found".
 func (a *Artifact) SetExcluded(ctx context.Context, caller, artifactID uuid.UUID, excluded bool) error {

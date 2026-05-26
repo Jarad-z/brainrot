@@ -3,7 +3,10 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -50,4 +53,35 @@ func (h *ArtifactHandler) PatchExcluded(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// DaemonDownload streams an artifact's bytes to a daemon. Authenticated by
+// RequireRuntime middleware (header X-Runtime-Id + Bearer). Workspace
+// containment is enforced in service.Artifact.GetForDaemon.
+func (h *ArtifactHandler) DaemonDownload(w http.ResponseWriter, r *http.Request) {
+	aid, err := uuid.Parse(chi.URLParam(r, "artifact_id"))
+	if err != nil {
+		http.Error(w, "bad artifact_id", http.StatusBadRequest)
+		return
+	}
+	rt, err := middleware.RuntimeFromCtx(r.Context())
+	if err != nil {
+		http.Error(w, "no runtime in ctx", http.StatusUnauthorized)
+		return
+	}
+	row, rc, err := h.Svc.GetForDaemon(r.Context(), rt.WorkspaceID, aid)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	defer rc.Close()
+	mime := row.MimeType
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Content-Length", strconv.FormatInt(row.SizeBytes, 10))
+	w.Header().Set("ETag", fmt.Sprintf("%q", row.Sha256))
+	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", row.Filename))
+	_, _ = io.Copy(w, rc)
 }

@@ -64,6 +64,7 @@ func newRouter(d Deps) *chi.Mux {
 	th := &handler.TaskHandler{Svc: d.Task, OnCancel: d.OnCancelRun}
 	mh := &handler.MessageHandler{Svc: d.Message, OnWakeup: d.OnWakeup}
 	asth := &handler.AssetHandler{Svc: d.Asset}
+	arth := &handler.ArtifactHandler{Svc: d.Artifact}
 	gh := &handler.GapHandler{Pool: d.Pool, WS: d.Workspace}
 	fh := &handler.FriendHandler{Svc: d.Friend}
 	ch := &handler.ConversationHandler{Svc: d.Conversation}
@@ -134,7 +135,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Get("/tasks/{task_id}/messages", gh.ListTaskMessagesPaged)
 			r.Post("/tasks/{task_id}/messages", mh.Append)
 			r.Get("/tasks/{task_id}/artifacts", gh.ListTaskArtifacts)
-			r.Patch("/artifacts/{artifact_id}", (&handler.ArtifactHandler{Svc: d.Artifact}).PatchExcluded)
+			r.Patch("/artifacts/{artifact_id}", arth.PatchExcluded)
 			r.Get("/tasks/{task_id}/runs", (&handler.RunsHandler{Svc: d.Run, Gap: gh}).List)
 			r.Get("/tasks/{task_id}/approvals", gh.ListTaskApprovals)
 			r.Post("/projects/{project_id}/assets", asth.Upload)
@@ -176,6 +177,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Post("/runs/{run_id}/artifacts", dh.UploadArtifact)
 			r.Post("/runs/{run_id}/approvals", dh.RequestApproval)
 			r.Get("/projects/{project_id}/assets/{asset_id}", asth.DaemonDownload)
+			r.Get("/artifacts/{artifact_id}", arth.DaemonDownload)
 		})
 	})
 	return r

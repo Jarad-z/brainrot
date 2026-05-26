@@ -266,18 +266,53 @@ func (s *Runtime) ClaimTasks(ctx context.Context, runtimeID uuid.UUID, max int32
 		// notice if it stays broken.
 		projectID := uuid.Nil
 		var assets []protocol.AssetRef
+		var artifacts []protocol.ArtifactRef
 		if card, err := s.q.GetTaskCard(ctx, r.TaskCardID); err == nil {
 			projectID = card.ProjectID
-			rows, lerr := s.q.ListAssetsByProject(ctx, card.ProjectID)
+
+			arows, lerr := s.q.ListAssetsByProject(ctx, card.ProjectID)
 			if lerr == nil {
-				assets = make([]protocol.AssetRef, 0, len(rows))
-				for _, a := range rows {
+				assets = make([]protocol.AssetRef, 0, len(arows))
+				for _, a := range arows {
 					assets = append(assets, protocol.AssetRef{
 						ID:       a.ID,
 						Filename: a.Filename,
 						Sha256:   a.Sha256,
 						Size:     a.SizeBytes,
 						MimeType: a.MimeType,
+					})
+				}
+			}
+
+			// Build cross-card artifact manifest. We need card titles for
+			// human-readable subdirectory names, so list cards once and
+			// build an id→title map. excluded=true rows are filtered out
+			// by passing IncludeExcluded=false; the daemon then mirrors
+			// UI visibility (hidden in UI ⇒ hidden in the shared pool).
+			titleByCard := map[uuid.UUID]string{}
+			if cards, cerr := s.q.ListTaskCardsByProject(ctx, card.ProjectID); cerr == nil {
+				for _, c := range cards {
+					titleByCard[c.ID] = c.Title
+				}
+			}
+			artRows, aerr := s.q.ListArtifactsByProject(ctx, dbgen.ListArtifactsByProjectParams{
+				ProjectID:       card.ProjectID,
+				IncludeExcluded: false,
+			})
+			if aerr == nil {
+				artifacts = make([]protocol.ArtifactRef, 0, len(artRows))
+				for _, ar := range artRows {
+					if ar.TaskCardID == nil {
+						continue // shouldn't happen but be defensive
+					}
+					artifacts = append(artifacts, protocol.ArtifactRef{
+						ID:         ar.ID,
+						TaskCardID: *ar.TaskCardID,
+						CardTitle:  titleByCard[*ar.TaskCardID],
+						Filename:   ar.Filename,
+						Sha256:     ar.Sha256,
+						Size:       ar.SizeBytes,
+						MimeType:   ar.MimeType,
 					})
 				}
 			}
@@ -293,6 +328,7 @@ func (s *Runtime) ClaimTasks(ctx context.Context, runtimeID uuid.UUID, max int32
 			History:       recent,
 			SessionID:     sessionID,
 			Assets:        assets,
+			Artifacts:     artifacts,
 		})
 	}
 	return out, nil

@@ -112,6 +112,19 @@ func (c *Client) Claim(ctx context.Context, max int32) ([]protocol.ClaimedTask, 
 // is missing or stale.
 func (c *Client) DownloadAsset(ctx context.Context, projectID, assetID uuid.UUID) (io.ReadCloser, error) {
 	path := "/api/daemon/projects/" + projectID.String() + "/assets/" + assetID.String()
+	return c.downloadStream(ctx, path, "asset", assetID)
+}
+
+// DownloadArtifact streams a single project artifact by id. Same auth +
+// caller-closes contract as DownloadAsset; the bytes come from any task
+// card's run within the runtime's workspace (workspace containment is
+// checked server-side in service.Artifact.GetForDaemon).
+func (c *Client) DownloadArtifact(ctx context.Context, artifactID uuid.UUID) (io.ReadCloser, error) {
+	path := "/api/daemon/artifacts/" + artifactID.String()
+	return c.downloadStream(ctx, path, "artifact", artifactID)
+}
+
+func (c *Client) downloadStream(ctx context.Context, path, kind string, id uuid.UUID) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", c.BaseURL+path, nil)
 	if err != nil {
 		return nil, err
@@ -125,7 +138,7 @@ func (c *Client) DownloadAsset(ctx context.Context, projectID, assetID uuid.UUID
 	if resp.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		return nil, fmt.Errorf("download asset %s: %d %s", assetID, resp.StatusCode, body)
+		return nil, fmt.Errorf("download %s %s: %d %s", kind, id, resp.StatusCode, body)
 	}
 	return resp.Body, nil
 }

@@ -47,6 +47,14 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 	if aErr != nil {
 		log.Printf("handleTask: reconcile assets run=%s project=%s: %v", t.RunID, t.ProjectID, aErr)
 	}
+	// Same treatment for the cross-card artifact pool: every non-excluded
+	// artifact across the project, organized into <cardShort>-<title>/
+	// subdirectories so this card's agent can read outputs from sibling
+	// cards in the same project.
+	artifactsDir, arErr := d.reconcileProjectArtifacts(ctx, t.ProjectID, t.Artifacts)
+	if arErr != nil {
+		log.Printf("handleTask: reconcile artifacts run=%s project=%s: %v", t.RunID, t.ProjectID, arErr)
+	}
 
 	bt := backend.Task{
 		RunID:        t.RunID.String(),
@@ -69,6 +77,7 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 		TriggerText:  t.TriggerText,
 		History:      toBackendHistory(t.History),
 		AssetsDir:    assetsDir,
+		ArtifactsDir: artifactsDir,
 	}
 	b := d.BackendFactory(bt)
 

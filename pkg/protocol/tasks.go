@@ -23,6 +23,14 @@ type ClaimedTask struct {
 	// on sha256 mismatch). Empty slice = the project has no assets, also
 	// meaning "clear the local cache".
 	Assets []AssetRef `json:"assets"`
+	// Artifacts is the cross-card artifact manifest: every non-excluded
+	// artifact produced by any task card in this project. Daemon reconciles
+	// these into _projects/<pid>/artifacts/<cardShort>-<title>/<filename>
+	// and exposes the directory to the agent via --add-dir, so a card can
+	// see the outputs of every other card in the same project. The card's
+	// OWN artifacts are included too (semantics A — agents see the full
+	// project memory, not "everyone else's stuff").
+	Artifacts []ArtifactRef `json:"artifacts"`
 }
 
 // AssetRef is the manifest entry for a single project asset. Carries only
@@ -34,6 +42,21 @@ type AssetRef struct {
 	Sha256   string    `json:"sha256"`
 	Size     int64     `json:"size"`
 	MimeType string    `json:"mime_type,omitempty"`
+}
+
+// ArtifactRef is the manifest entry for a cross-card artifact. TaskCardID
+// and CardTitle let the daemon place the file under a human-readable
+// subdirectory in the per-project artifact pool; Filename retains any
+// workdir-relative subpath the agent wrote (e.g. "src/foo.go").
+// Bytes flow via GET /api/daemon/artifacts/{artifact_id}.
+type ArtifactRef struct {
+	ID         uuid.UUID `json:"id"`
+	TaskCardID uuid.UUID `json:"task_card_id"`
+	CardTitle  string    `json:"card_title"`
+	Filename   string    `json:"filename"`
+	Sha256     string    `json:"sha256"`
+	Size       int64     `json:"size"`
+	MimeType   string    `json:"mime_type,omitempty"`
 }
 
 type AgentSnapshot struct {

@@ -35,6 +35,12 @@ type Task struct {
 	// so the CLI sandbox allows reads from outside cwd, and mentions the path
 	// in the system prompt so the agent knows where to look.
 	AssetsDir string
+	// ArtifactsDir is an absolute path to the per-project shared artifact
+	// pool — every task card's outputs in this project, organized under
+	// <cardShort>-<title>/ subdirectories. Same --add-dir + prompt-mention
+	// pattern as AssetsDir. Empty when the project has no artifacts yet
+	// or reconciliation failed.
+	ArtifactsDir string
 }
 
 // SkillSpec mirrors protocol.SkillSpec on the daemon side so backend

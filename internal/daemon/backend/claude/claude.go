@@ -67,6 +67,11 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 	if task.AssetsDir != "" {
 		args = append(args, "--add-dir", task.AssetsDir)
 	}
+	// Same treatment for the cross-card artifact pool — read-only window
+	// into outputs produced by every task card in this project.
+	if task.ArtifactsDir != "" {
+		args = append(args, "--add-dir", task.ArtifactsDir)
+	}
 	args = append(args, task.CustomArgs...)
 
 	// Isolate the claude subprocess from the daemon operator's ~/.claude so
@@ -256,6 +261,18 @@ func buildPrompt(task backend.Task) string {
 		out += "Reference files for this project are available at:\n"
 		out += task.AssetsDir + "\n"
 		out += "Use LS or Glob to discover what's there. Treat the directory as read-only.\n\n"
+	}
+	// Cross-card artifact pool: this project's other task cards' outputs.
+	// Each subdirectory <cardShort>-<title>/ corresponds to one card.
+	// This card's OWN outputs are also mirrored here (so the agent can
+	// refer to its own previous runs in a uniform way alongside sibling
+	// cards). Read-only; treat as project memory.
+	if task.ArtifactsDir != "" {
+		out += "# Cross-card artifacts\n"
+		out += "Outputs from this project's task cards (including your own card's prior runs) are at:\n"
+		out += task.ArtifactsDir + "\n"
+		out += "Each subdirectory <cardShort>-<title>/ contains one card's outputs.\n"
+		out += "Use LS or Glob to discover; treat as read-only project memory.\n\n"
 	}
 	// History is only included for fresh sessions. When resuming
 	// (SessionID != ""), the Claude CLI rehydrates the conversation
