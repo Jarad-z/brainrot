@@ -107,6 +107,29 @@ func (c *Client) Claim(ctx context.Context, max int32) ([]protocol.ClaimedTask, 
 	return out.Tasks, nil
 }
 
+// DownloadAsset streams a single project asset by id. Caller MUST Close the
+// returned ReadCloser. Used by reconcileProjectAssets when the local cache
+// is missing or stale.
+func (c *Client) DownloadAsset(ctx context.Context, projectID, assetID uuid.UUID) (io.ReadCloser, error) {
+	path := "/api/daemon/projects/" + projectID.String() + "/assets/" + assetID.String()
+	req, err := http.NewRequestWithContext(ctx, "GET", c.BaseURL+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Runtime-Id", c.RuntimeID.String())
+	req.Header.Set("Authorization", "Bearer "+c.Secret)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode/100 != 2 {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return nil, fmt.Errorf("download asset %s: %d %s", assetID, resp.StatusCode, body)
+	}
+	return resp.Body, nil
+}
+
 func (c *Client) ReportMessageWithRetry(ctx context.Context, runID uuid.UUID, mr protocol.MessageReport) error {
 	delays := []time.Duration{0, time.Second, 2 * time.Second, 4 * time.Second}
 	var lastErr error

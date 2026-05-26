@@ -60,6 +60,13 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 	if !hasPermissionModeFlag(task.CustomArgs) {
 		args = append(args, "--permission-mode", "bypassPermissions")
 	}
+	// Grant read access to the per-project assets directory which lives
+	// outside cwd. Without --add-dir the CLI's path-allowlist rejects
+	// Read / LS / Glob calls targeting paths outside workdir, even if the
+	// agent knows the path from the system prompt.
+	if task.AssetsDir != "" {
+		args = append(args, "--add-dir", task.AssetsDir)
+	}
 	args = append(args, task.CustomArgs...)
 
 	// Isolate the claude subprocess from the daemon operator's ~/.claude so
@@ -239,6 +246,16 @@ func buildPrompt(task backend.Task) string {
 	out := ""
 	if task.Instructions != "" {
 		out += "# System instructions\n" + task.Instructions + "\n\n"
+	}
+	// Tell the agent where the per-project reference files live. We list
+	// only the path, not the filenames — the agent can LS / Glob when it
+	// actually needs to look something up, keeping the prompt length stable
+	// as the asset pool grows.
+	if task.AssetsDir != "" {
+		out += "# Project assets\n"
+		out += "Reference files for this project are available at:\n"
+		out += task.AssetsDir + "\n"
+		out += "Use LS or Glob to discover what's there. Treat the directory as read-only.\n\n"
 	}
 	// History is only included for fresh sessions. When resuming
 	// (SessionID != ""), the Claude CLI rehydrates the conversation

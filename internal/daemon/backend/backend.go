@@ -28,6 +28,13 @@ type Task struct {
 	SessionID   string
 	TriggerText string
 	History     []HistoryMessage
+	// AssetsDir is an absolute path on the daemon host to a directory
+	// containing the current project's reference files. Empty when there are
+	// no assets (or reconciliation failed and we want the run to continue
+	// without them). When non-empty the claude backend passes it via --add-dir
+	// so the CLI sandbox allows reads from outside cwd, and mentions the path
+	// in the system prompt so the agent knows where to look.
+	AssetsDir string
 }
 
 // SkillSpec mirrors protocol.SkillSpec on the daemon side so backend

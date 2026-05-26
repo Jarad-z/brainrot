@@ -40,6 +40,14 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 		beforeSnap = WorkdirSnapshot{}
 	}
 
+	// Reconcile the per-project asset cache. Non-fatal: the agent runs with
+	// whatever made it onto disk (possibly nothing), and we log so we notice
+	// chronic failures.
+	assetsDir, aErr := d.reconcileProjectAssets(ctx, t.ProjectID, t.Assets)
+	if aErr != nil {
+		log.Printf("handleTask: reconcile assets run=%s project=%s: %v", t.RunID, t.ProjectID, aErr)
+	}
+
 	bt := backend.Task{
 		RunID:        t.RunID.String(),
 		WorkspaceID:  t.WorkspaceID.String(),
@@ -60,6 +68,7 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 		SessionID:    t.SessionID,
 		TriggerText:  t.TriggerText,
 		History:      toBackendHistory(t.History),
+		AssetsDir:    assetsDir,
 	}
 	b := d.BackendFactory(bt)
 
