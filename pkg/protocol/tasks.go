@@ -11,11 +11,29 @@ type ClaimedTask struct {
 	RunID         uuid.UUID        `json:"run_id"`
 	TaskCardID    uuid.UUID        `json:"task_card_id"`
 	WorkspaceID   uuid.UUID        `json:"workspace_id"`
+	ProjectID     uuid.UUID        `json:"project_id"`
 	AgentSnapshot AgentSnapshot    `json:"agent_snapshot"`
 	TriggerText   string           `json:"trigger_text"`
 	History       []HistoryMessage `json:"history"`
 	SessionID     string           `json:"session_id,omitempty"`
 	WorkdirHint   string           `json:"workdir_hint,omitempty"`
+	// Assets is the current set of project assets at claim time. The daemon
+	// reconciles its local per-project cache against this list before
+	// launching the agent CLI (downloads missing, deletes extras, re-fetches
+	// on sha256 mismatch). Empty slice = the project has no assets, also
+	// meaning "clear the local cache".
+	Assets []AssetRef `json:"assets"`
+}
+
+// AssetRef is the manifest entry for a single project asset. Carries only
+// metadata; the daemon fetches bytes via
+// GET /api/daemon/projects/{project_id}/assets/{asset_id}.
+type AssetRef struct {
+	ID       uuid.UUID `json:"id"`
+	Filename string    `json:"filename"`
+	Sha256   string    `json:"sha256"`
+	Size     int64     `json:"size"`
+	MimeType string    `json:"mime_type,omitempty"`
 }
 
 type AgentSnapshot struct {

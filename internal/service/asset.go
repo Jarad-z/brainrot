@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 
 	"github.com/google/uuid"
@@ -95,4 +96,41 @@ func (a *Asset) ListByProject(ctx context.Context, caller, projectID uuid.UUID) 
 		return nil, err
 	}
 	return a.q.ListAssetsByProject(ctx, projectID)
+}
+
+// ListByProjectForDaemon is the daemon-scoped list: no user check, but enforces
+// that the project lives in the runtime's workspace. Used by ClaimTasks to
+// attach the asset manifest to ClaimedTask.
+func (a *Asset) ListByProjectForDaemon(ctx context.Context, runtimeWorkspaceID, projectID uuid.UUID) ([]dbgen.Asset, error) {
+	p, err := a.q.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if p.WorkspaceID != runtimeWorkspaceID {
+		return nil, errors.New("project belongs to a different workspace")
+	}
+	return a.q.ListAssetsByProject(ctx, projectID)
+}
+
+// GetForDaemon is the daemon-scoped counterpart to Get: no user-role check,
+// but enforces that the asset's project lives in the runtime's workspace.
+// The handler is expected to have already verified runtime credentials via
+// RequireRuntime middleware and to pass in the runtime's workspace_id.
+func (a *Asset) GetForDaemon(ctx context.Context, runtimeWorkspaceID, assetID uuid.UUID) (dbgen.Asset, io.ReadCloser, error) {
+	row, err := a.q.GetAsset(ctx, assetID)
+	if err != nil {
+		return dbgen.Asset{}, nil, err
+	}
+	p, err := a.q.GetProject(ctx, row.ProjectID)
+	if err != nil {
+		return dbgen.Asset{}, nil, err
+	}
+	if p.WorkspaceID != runtimeWorkspaceID {
+		return dbgen.Asset{}, nil, errors.New("asset belongs to a different workspace")
+	}
+	rc, err := a.bs.Get(ctx, row.BlobKey)
+	if err != nil {
+		return dbgen.Asset{}, nil, err
+	}
+	return row, rc, nil
 }

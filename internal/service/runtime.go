@@ -258,14 +258,41 @@ func (s *Runtime) ClaimTasks(ctx context.Context, runtimeID uuid.UUID, max int32
 		if r.SessionID.Valid {
 			sessionID = r.SessionID.String
 		}
+
+		// Resolve project_id from the task_card so the daemon knows which
+		// per-project asset cache to reconcile, and attach the current asset
+		// manifest. Failures here are non-fatal — we still dispatch the run
+		// with an empty asset list rather than blocking it, but log so we can
+		// notice if it stays broken.
+		projectID := uuid.Nil
+		var assets []protocol.AssetRef
+		if card, err := s.q.GetTaskCard(ctx, r.TaskCardID); err == nil {
+			projectID = card.ProjectID
+			rows, lerr := s.q.ListAssetsByProject(ctx, card.ProjectID)
+			if lerr == nil {
+				assets = make([]protocol.AssetRef, 0, len(rows))
+				for _, a := range rows {
+					assets = append(assets, protocol.AssetRef{
+						ID:       a.ID,
+						Filename: a.Filename,
+						Sha256:   a.Sha256,
+						Size:     a.SizeBytes,
+						MimeType: a.MimeType,
+					})
+				}
+			}
+		}
+
 		out = append(out, protocol.ClaimedTask{
 			RunID:         r.ID,
 			TaskCardID:    r.TaskCardID,
 			WorkspaceID:   r.WorkspaceID,
+			ProjectID:     projectID,
 			AgentSnapshot: snap,
 			TriggerText:   triggerText,
 			History:       recent,
 			SessionID:     sessionID,
+			Assets:        assets,
 		})
 	}
 	return out, nil

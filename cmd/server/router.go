@@ -128,6 +128,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Post("/projects/{project_id}/tasks", th.Create)
 			r.Get("/projects/{project_id}/tasks", th.List)
 			r.Get("/projects/{project_id}/assets", asth.List)
+				r.Get("/projects/{project_id}/assets/{asset_id}", asth.Download)
 			r.Patch("/tasks/{task_id}", th.Patch)
 			r.Post("/tasks/{task_id}/cancel-run", th.CancelRun)
 			r.Get("/tasks/{task_id}/messages", gh.ListTaskMessagesPaged)
@@ -173,6 +174,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Post("/runs/{run_id}/complete", dh.Complete)
 			r.Post("/runs/{run_id}/artifacts", dh.UploadArtifact)
 			r.Post("/runs/{run_id}/approvals", dh.RequestApproval)
+			r.Get("/projects/{project_id}/assets/{asset_id}", asth.DaemonDownload)
 		})
 	})
 	return r
