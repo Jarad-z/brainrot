@@ -11,11 +11,9 @@ import (
 	"github.com/zhangtema/brainrot/internal/daemon/backend"
 )
 
-// TestWriteAgentPlugin_WritesCommands verifies the commands/<name>.md tree
-// is written byte-for-byte. Mirrors TestWriteAgentPlugin_HappyPath for the
-// new field set.
-func TestWriteAgentPlugin_WritesCommands(t *testing.T) {
-	home := t.TempDir()
+// TestStage_WritesCommands verifies commands/<name>.md is written byte-for-byte.
+func TestStage_WritesCommands(t *testing.T) {
+	wd := t.TempDir()
 	task := backend.Task{
 		AgentHandle: "reviewer",
 		Commands: []backend.CommandSpec{
@@ -23,64 +21,74 @@ func TestWriteAgentPlugin_WritesCommands(t *testing.T) {
 			{Name: "ship", Description: "ship the branch", Content: "# /ship\nShip it."},
 		},
 	}
-	dir, err := writeAgentPlugin(home, task)
-	require.NoError(t, err)
-	require.NotEmpty(t, dir, "with commands present, --plugin-dir must be set")
+	cd := stageWithFakeHome(t, wd, task)
 
-	b1, err := os.ReadFile(filepath.Join(dir, "commands", "review.md"))
+	b1, err := os.ReadFile(filepath.Join(cd, "commands", "review.md"))
 	require.NoError(t, err)
 	require.Equal(t, "# /review\nGo review the diff.", string(b1))
 
-	b2, err := os.ReadFile(filepath.Join(dir, "commands", "ship.md"))
+	b2, err := os.ReadFile(filepath.Join(cd, "commands", "ship.md"))
 	require.NoError(t, err)
 	require.Equal(t, "# /ship\nShip it.", string(b2))
 }
 
-func TestWriteAgentPlugin_WritesSubagents(t *testing.T) {
-	home := t.TempDir()
+func TestStage_WritesSubagents(t *testing.T) {
+	wd := t.TempDir()
 	task := backend.Task{
 		AgentHandle: "reviewer",
 		Subagents: []backend.SubagentSpec{
 			{Name: "fact-checker", Content: "---\nmodel: claude-haiku-4-5\n---\nFact-check claims."},
 		},
 	}
-	dir, err := writeAgentPlugin(home, task)
-	require.NoError(t, err)
+	cd := stageWithFakeHome(t, wd, task)
 
-	b, err := os.ReadFile(filepath.Join(dir, "agents", "fact-checker.md"))
+	b, err := os.ReadFile(filepath.Join(cd, "agents", "fact-checker.md"))
 	require.NoError(t, err)
 	require.Equal(t, "---\nmodel: claude-haiku-4-5\n---\nFact-check claims.", string(b))
 }
 
-func TestWriteAgentPlugin_WritesHooks(t *testing.T) {
-	home := t.TempDir()
+// TestStage_WritesHooks — intrinsic hooks land in settings.json under the
+// "hooks" key (project-scope hook discovery), NOT in hooks/hooks.json
+// (which is plugin-scope and ignored at the project layer).
+func TestStage_WritesHooks(t *testing.T) {
+	wd := t.TempDir()
 	hooks := []byte(`{"PostToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"echo edited"}]}]}`)
 	task := backend.Task{
 		AgentHandle: "reviewer",
 		Hooks:       json.RawMessage(hooks),
 	}
-	dir, err := writeAgentPlugin(home, task)
-	require.NoError(t, err)
-	require.NotEmpty(t, dir, "hooks alone should produce a plugin dir")
+	cd := stageWithFakeHome(t, wd, task)
 
-	got, err := os.ReadFile(filepath.Join(dir, "hooks", "hooks.json"))
+	settingsBytes, err := os.ReadFile(filepath.Join(cd, "settings.json"))
 	require.NoError(t, err)
-	require.Equal(t, string(hooks), string(got),
-		"hooks.json must be the verbatim snapshot bytes — no re-encoding")
 
-	// Hooks file must be 0o600 (more restrictive than skills/commands).
-	info, err := os.Stat(filepath.Join(dir, "hooks", "hooks.json"))
+	var settings map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(settingsBytes, &settings))
+	raw, ok := settings["hooks"]
+	require.True(t, ok, "settings.json must have a hooks key")
+
+	// Compare semantically — JSON re-encode normalizes whitespace, so
+	// don't byte-compare against the raw blob.
+	var got, want map[string]any
+	require.NoError(t, json.Unmarshal(raw, &got))
+	require.NoError(t, json.Unmarshal(hooks, &want))
+	require.Equal(t, want, got, "hooks payload must round-trip through settings.json")
+
+	// Settings file must be 0o600 (the hook commands may carry secrets).
+	info, err := os.Stat(filepath.Join(cd, "settings.json"))
 	require.NoError(t, err)
-	// On Windows os.FileMode masks differently — check that "writable bit
-	// set, read bit set for owner" rather than exact octal.
-	require.NotZero(t, info.Mode()&0o600, "hooks.json must be readable+writable by owner")
+	require.NotZero(t, info.Mode()&0o600, "settings.json must be readable+writable by owner")
+
+	// Old plugin-scope hooks/hooks.json must NOT exist.
+	_, err = os.Stat(filepath.Join(cd, "hooks", "hooks.json"))
+	require.True(t, os.IsNotExist(err), "hooks/hooks.json is the dead plugin-scope path")
 }
 
-// TestWriteAgentPlugin_FoldsMCPIntoPluginJson — the headline behavioral
-// change: MCP servers no longer get a separate .mcp.json file; they live
-// inside plugin.json.
-func TestWriteAgentPlugin_FoldsMCPIntoPluginJson(t *testing.T) {
-	home := t.TempDir()
+// TestStage_WritesMCPConfig — MCP servers live at <workdir>/.mcp.json
+// (project root, not .claude/). Per claude docs, this is the auto-discovered
+// project-scope path for MCP server configs.
+func TestStage_WritesMCPConfig(t *testing.T) {
+	wd := t.TempDir()
 	task := backend.Task{
 		AgentHandle: "reviewer",
 		MCPConfig: map[string]any{
@@ -92,65 +100,59 @@ func TestWriteAgentPlugin_FoldsMCPIntoPluginJson(t *testing.T) {
 			},
 		},
 	}
-	dir, err := writeAgentPlugin(home, task)
+	stageWithFakeHome(t, wd, task)
+
+	mcpBytes, err := os.ReadFile(filepath.Join(wd, ".mcp.json"))
 	require.NoError(t, err)
-
-	// plugin.json carries mcpServers verbatim.
-	manifest := readPluginManifest(t, home)
-	servers, ok := manifest["mcpServers"].(map[string]any)
-	require.True(t, ok, "plugin.json must include mcpServers as an object")
+	var mcp map[string]any
+	require.NoError(t, json.Unmarshal(mcpBytes, &mcp))
+	servers, ok := mcp["mcpServers"].(map[string]any)
+	require.True(t, ok, ".mcp.json must use the wrapped {mcpServers:{...}} shape")
 	require.Contains(t, servers, "filesystem")
-
-	// Workdir must NOT have an .mcp.json — the old delivery channel is gone.
-	// (writeAgentPlugin only writes under <home>, but we still assert the
-	// "no separate file" property is upheld by the new tree layout.)
-	_, err = os.Stat(filepath.Join(dir, ".mcp.json"))
-	require.True(t, os.IsNotExist(err), "no .mcp.json in plugin root")
 }
 
-// User passes mcp_config WITHOUT the "mcpServers" wrapper (the daemon used
-// to require it). We should still produce a valid plugin.json by wrapping.
-func TestWriteAgentPlugin_MCPWithoutMcpServersKey(t *testing.T) {
-	home := t.TempDir()
+// User passes mcp_config WITHOUT the "mcpServers" wrapper. The daemon
+// auto-wraps so the .mcp.json file always uses the wrapped shape claude
+// expects.
+func TestStage_MCPWithoutMcpServersKeyGetsWrapped(t *testing.T) {
+	wd := t.TempDir()
 	task := backend.Task{
 		AgentHandle: "reviewer",
 		MCPConfig: map[string]any{
 			"filesystem": map[string]any{"command": "npx", "args": []any{}},
 		},
 	}
-	_, err := writeAgentPlugin(home, task)
-	require.NoError(t, err)
+	stageWithFakeHome(t, wd, task)
 
-	manifest := readPluginManifest(t, home)
-	servers, ok := manifest["mcpServers"].(map[string]any)
+	mcpBytes, err := os.ReadFile(filepath.Join(wd, ".mcp.json"))
+	require.NoError(t, err)
+	var mcp map[string]any
+	require.NoError(t, json.Unmarshal(mcpBytes, &mcp))
+	servers, ok := mcp["mcpServers"].(map[string]any)
 	require.True(t, ok)
 	require.Contains(t, servers, "filesystem",
 		"a bare {serverName: ...} map must be auto-wrapped under mcpServers")
 }
 
-func TestWriteAgentPlugin_EmptyAgentReturnsEmpty(t *testing.T) {
-	home := t.TempDir()
-	dir, err := writeAgentPlugin(home, backend.Task{AgentHandle: "reviewer"})
-	require.NoError(t, err)
-	require.Empty(t, dir,
-		"agent with no skills/commands/subagents/hooks/mcp should not produce a plugin dir")
-}
-
-// Hooks defaulting to "{}" (the DB default) must NOT cause us to materialize
-// a plugin tree just for that — equivalent to "no hooks".
-func TestWriteAgentPlugin_EmptyHooksObjectTreatedAsAbsent(t *testing.T) {
-	home := t.TempDir()
-	dir, err := writeAgentPlugin(home, backend.Task{
+// Hooks defaulting to "{}" (the DB default) must NOT cause us to write a
+// settings.json with an empty hooks key.
+func TestStage_EmptyHooksObjectTreatedAsAbsent(t *testing.T) {
+	wd := t.TempDir()
+	cd := stageWithFakeHome(t, wd, backend.Task{
 		AgentHandle: "reviewer",
 		Hooks:       json.RawMessage("{}"),
 	})
-	require.NoError(t, err)
-	require.Empty(t, dir, "hooks=={} should not trigger plugin materialization")
+	_, err := os.Stat(filepath.Join(cd, "settings.json"))
+	require.True(t, os.IsNotExist(err), "hooks=={} should not create settings.json")
 }
 
-func TestWriteAgentPlugin_RejectsPathTraversalInCommandName(t *testing.T) {
-	home := t.TempDir()
-	_, err := writeAgentPlugin(home, backend.Task{
+func TestStage_RejectsPathTraversalInCommandName(t *testing.T) {
+	wd := t.TempDir()
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+
+	err := stageWorkdirClaudeDir(wd, backend.Task{
 		AgentHandle: "reviewer",
 		Commands:    []backend.CommandSpec{{Name: "../etc", Content: "evil"}},
 	})
@@ -158,9 +160,13 @@ func TestWriteAgentPlugin_RejectsPathTraversalInCommandName(t *testing.T) {
 	require.Contains(t, strings.ToLower(err.Error()), "invalid")
 }
 
-func TestWriteAgentPlugin_RejectsPathTraversalInSubagentName(t *testing.T) {
-	home := t.TempDir()
-	_, err := writeAgentPlugin(home, backend.Task{
+func TestStage_RejectsPathTraversalInSubagentName(t *testing.T) {
+	wd := t.TempDir()
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+
+	err := stageWorkdirClaudeDir(wd, backend.Task{
 		AgentHandle: "reviewer",
 		Subagents:   []backend.SubagentSpec{{Name: "../escape", Content: "evil"}},
 	})
@@ -168,9 +174,13 @@ func TestWriteAgentPlugin_RejectsPathTraversalInSubagentName(t *testing.T) {
 	require.Contains(t, strings.ToLower(err.Error()), "invalid")
 }
 
-func TestWriteAgentPlugin_RejectsCommandNameConflict(t *testing.T) {
-	home := t.TempDir()
-	_, err := writeAgentPlugin(home, backend.Task{
+func TestStage_RejectsCommandNameConflict(t *testing.T) {
+	wd := t.TempDir()
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+
+	err := stageWorkdirClaudeDir(wd, backend.Task{
 		AgentHandle: "reviewer",
 		Commands: []backend.CommandSpec{
 			{Name: "ship", Content: "a"},
@@ -181,34 +191,17 @@ func TestWriteAgentPlugin_RejectsCommandNameConflict(t *testing.T) {
 	require.Contains(t, strings.ToLower(err.Error()), "conflict")
 }
 
-// Per-card-workdir reuses the same isolated HOME across runs. If an owner
-// removes a command/subagent/hook in the UI, the next run must not leak
-// the stale file.
-func TestWriteAgentPlugin_RemovesStaleCommandsSubagentsHooks(t *testing.T) {
-	home := t.TempDir()
-
-	// Run 1: write all three.
-	_, err := writeAgentPlugin(home, backend.Task{
+// Wiping <workdir>/.claude/ on re-stage must also clear .mcp.json (separate
+// path, separate wipe step) so a removed MCP config doesn't leak forward.
+func TestStage_WipesStaleMCPConfigBetweenRuns(t *testing.T) {
+	wd := t.TempDir()
+	stageWithFakeHome(t, wd, backend.Task{
 		AgentHandle: "reviewer",
-		Commands:    []backend.CommandSpec{{Name: "review", Content: "v1"}},
-		Subagents:   []backend.SubagentSpec{{Name: "checker", Content: "v1"}},
-		Hooks:       json.RawMessage(`{"PostToolUse":[]}`),
+		MCPConfig:   map[string]any{"foo": map[string]any{"command": "x"}},
 	})
-	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(wd, ".mcp.json"))
 
-	// Run 2: only a skill — commands/agents/hooks subtrees must vanish.
-	_, err = writeAgentPlugin(home, backend.Task{
-		AgentHandle: "reviewer",
-		Skills:      []backend.SkillSpec{{Name: "ship", Content: "x"}},
-	})
-	require.NoError(t, err)
-
-	for _, p := range []string{
-		filepath.Join(home, ".brainrot-plugin", "commands"),
-		filepath.Join(home, ".brainrot-plugin", "agents"),
-		filepath.Join(home, ".brainrot-plugin", "hooks"),
-	} {
-		_, err := os.Stat(p)
-		require.True(t, os.IsNotExist(err), "stale subtree %s must be removed, got err=%v", p, err)
-	}
+	stageWithFakeHome(t, wd, backend.Task{AgentHandle: "reviewer"})
+	_, err := os.Stat(filepath.Join(wd, ".mcp.json"))
+	require.True(t, os.IsNotExist(err), "stale .mcp.json must be wiped")
 }

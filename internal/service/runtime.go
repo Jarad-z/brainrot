@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ type Runtime struct {
 	pool *pgxpool.Pool
 	q    *dbgen.Queries
 	ws   *Workspace // optional; when set, IssueInstallToken enforces owner role
+	auth *Auth      // optional; when set, ClaimTasks mints a per-run PAT for the runtime owner
 }
 
 func NewRuntime(pool *pgxpool.Pool, q *dbgen.Queries) *Runtime {
@@ -35,6 +37,20 @@ func NewRuntime(pool *pgxpool.Pool, q *dbgen.Queries) *Runtime {
 // WithWorkspace enables RBAC on IssueInstallToken (owner-only). Wired in
 // production; tests that construct Runtime without it skip the check.
 func (s *Runtime) WithWorkspace(ws *Workspace) *Runtime { s.ws = ws; return s }
+
+// WithAuth wires the Auth service so ClaimTasks can mint a short-lived PAT
+// for the runtime owner (agent_runtime.user_id) on every claim. Without this
+// the BrainrotToken field on each ClaimedTask stays empty — the agent will
+// spawn but its in-workdir `brainrot ...` calls will get 401 from the server.
+// Tests that don't exercise the token path can leave this nil.
+func (s *Runtime) WithAuth(a *Auth) *Runtime { s.auth = a; return s }
+
+// agentTokenTTL is how long the per-run PAT minted in ClaimTasks lives.
+// Picked to comfortably cover one approval cycle (1h timeout) plus headroom
+// for the run itself. Runs longer than this are an edge case — the agent's
+// `brainrot ...` calls would start 401-ing partway, which we accept for now
+// because the alternative is per-run token renewal plumbing.
+const agentTokenTTL = 2 * time.Hour
 
 // IssueInstallToken creates a single-use install token, returning the
 // plaintext token and its absolute expiry. The token must be transmitted
@@ -231,6 +247,21 @@ func (s *Runtime) ClaimTasks(ctx context.Context, runtimeID uuid.UUID, max int32
 	if err != nil {
 		return nil, err
 	}
+
+	// Resolve the runtime's owning user once for the whole batch — every
+	// claimed run will mint a PAT against this user. We don't fail the claim
+	// on lookup error; the BrainrotToken just stays empty and `brainrot`
+	// calls inside the agent get 401. Logging only.
+	var runtimeOwnerID uuid.UUID
+	if s.auth != nil && len(rows) > 0 {
+		rt, rterr := s.q.GetRuntime(ctx, runtimeID)
+		if rterr != nil {
+			log.Printf("runtime.ClaimTasks: lookup runtime %s for token mint: %v", runtimeID, rterr)
+		} else {
+			runtimeOwnerID = rt.UserID
+		}
+	}
+
 	out := make([]protocol.ClaimedTask, 0, len(rows))
 	for _, r := range rows {
 		var snap protocol.AgentSnapshot
@@ -345,6 +376,23 @@ func (s *Runtime) ClaimTasks(ctx context.Context, runtimeID uuid.UUID, max int32
 			}
 		}
 
+		// Mint a short-lived PAT for the runtime's owning user. Daemon will
+		// inject it as BRAINROT_TOKEN in the spawned agent's env so the
+		// agent's `brainrot ...` CLI calls authenticate as that user.
+		// Failures here don't fail the claim — agent still runs, but its CLI
+		// calls 401. See protocol.ClaimedTask.BrainrotToken doc.
+		var brainrotToken string
+		if s.auth != nil && runtimeOwnerID != uuid.Nil {
+			exp := time.Now().Add(agentTokenTTL)
+			name := "agent-run-" + r.ID.String()[:8]
+			pat, perr := s.auth.CreatePAT(ctx, runtimeOwnerID, name, &exp)
+			if perr != nil {
+				log.Printf("runtime.ClaimTasks: mint PAT for run %s user %s: %v", r.ID, runtimeOwnerID, perr)
+			} else {
+				brainrotToken = pat.Token
+			}
+		}
+
 		out = append(out, protocol.ClaimedTask{
 			RunID:         r.ID,
 			TaskCardID:    r.TaskCardID,
@@ -357,6 +405,7 @@ func (s *Runtime) ClaimTasks(ctx context.Context, runtimeID uuid.UUID, max int32
 			Assets:        assets,
 			Artifacts:     artifacts,
 			Plugins:       attachments,
+			BrainrotToken: brainrotToken,
 		})
 	}
 	return out, nil

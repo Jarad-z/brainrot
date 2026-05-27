@@ -36,13 +36,14 @@ func New() (*Backend, error) {
 }
 
 func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task, onEvent func(backend.Event)) error {
-	// --bare disables auto-discovery of hooks, skills, plugins, MCP servers,
-	// CLAUDE.md, and auto memory. We re-inject everything the agent needs as
-	// a single Claude Code plugin tree under --plugin-dir — skills, commands,
-	// subagents, hooks, and MCP servers all live in that one tree. See
-	// docs/superpowers/specs/2026-05-23-bare-plugin-dir-isolation-design.md
-	// and https://code.claude.com/docs/en/headless#start-faster-with-bare-mode
-	args := []string{"-p", "--bare", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"}
+	// Standard headless invocation with full auto-discovery. claude scans the
+	// spawn cwd's .claude/{skills,commands,agents}/ and .claude/settings.json
+	// for project-scope skills/commands/subagents/hooks; the daemon stages
+	// these into <workdir>/.claude/ before spawning. The operator's ~/.claude
+	// is inherited as-is, so globally installed plugins, hooks, and CLAUDE.md
+	// also load (this is intentional — accepted trade-off after dropping the
+	// per-task isolated HOME).
+	args := []string{"-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"}
 	if task.Model != "" {
 		args = append(args, "--model", task.Model)
 	}
@@ -55,17 +56,23 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 	// stat'ing the jsonl. Path follows claude's own convention:
 	// $HOME/.claude/projects/<encoded-cwd>/<UUID>.jsonl where encoded-cwd =
 	// the spawn cwd with every non-alphanumeric char replaced by '-' (verified
-	// empirically on claude 2.1.150).
+	// empirically on claude 2.1.150). With no isolated HOME, jsonl lives under
+	// the operator's real ~/.claude/projects/.
 	isResume := false
 	if task.SessionID != "" {
-		jsonlPath := filepath.Join(
-			workdir, ".claude_home", ".claude", "projects",
-			encodeClaudeCwd(workdir),
-			task.SessionID+".jsonl",
-		)
-		if _, statErr := os.Stat(jsonlPath); statErr == nil {
-			args = append(args, "--resume", task.SessionID)
-			isResume = true
+		operatorHome, _ := os.UserHomeDir()
+		if operatorHome != "" {
+			jsonlPath := filepath.Join(
+				operatorHome, ".claude", "projects",
+				encodeClaudeCwd(workdir),
+				task.SessionID+".jsonl",
+			)
+			if _, statErr := os.Stat(jsonlPath); statErr == nil {
+				args = append(args, "--resume", task.SessionID)
+				isResume = true
+			} else {
+				args = append(args, "--session-id", task.SessionID)
+			}
 		} else {
 			args = append(args, "--session-id", task.SessionID)
 		}
@@ -94,23 +101,21 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 	}
 	args = append(args, task.CustomArgs...)
 
-	// Isolate the claude subprocess from the daemon operator's ~/.claude so
-	// global plugins, SessionStart hooks, memory, and prior session history
-	// don't leak into agent runs. We copy over .claude/.claude.json (which
-	// carries the CLI's auth credentials) so the subprocess can still talk to
-	// the Anthropic API.
-	isolatedHome := filepath.Join(workdir, ".claude_home")
-	pluginDir, err := seedIsolatedHome(isolatedHome, task)
-	if err != nil {
+	// Stage the workdir's .claude/ tree (intrinsic skills/commands/subagents/
+	// hooks + unpacked attached plugins) so Claude Code's project-scope
+	// auto-discovery picks everything up at startup. Also pre-accepts the
+	// workspace trust dialog for this cwd so project hooks, allowed-tools,
+	// and .mcp.json servers are not silently disabled under -p (verified
+	// empirically: claude 2.1.152 will load skills under -p but skip
+	// trust-gated features unless ~/.claude.json's
+	// projects.<cwd>.hasTrustDialogAccepted is true).
+	if err := stageWorkdirClaudeDir(workdir, task); err != nil {
 		return err
-	}
-	if pluginDir != "" {
-		args = append(args, "--plugin-dir", pluginDir)
 	}
 
 	// Always write the per-task context file so the agent can resolve the
-	// current task IDs via grep even when no plugins are overlaid. See spec
-	// rev2 §3.4 invariant #5: env var propagation under --bare is unreliable.
+	// current task IDs via grep. Path is .agent_context/task_context.md —
+	// outside .claude/ so the wipe-on-stage doesn't touch it.
 	if err := writeTaskContext(workdir, task); err != nil {
 		// Non-fatal: agent can still run, just without the convenience file.
 		log.Printf("writeTaskContext: %v", err)
@@ -118,12 +123,12 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 
 	cmd := exec.CommandContext(ctx, c.BinaryPath, args...)
 	cmd.Dir = workdir
-	baseEnv := isolateClaudeEnv(os.Environ(), isolatedHome)
-	// Bridge OAuth credentials into the subprocess. --bare skips OAuth /
-	// keychain reads (https://code.claude.com/docs/en/headless), so without
-	// this the subprocess errors "Not logged in". We extract the access
-	// token from the OPERATOR's ~/.claude/.credentials.json (not the
-	// isolated HOME's copy — that one may be a stale seed) and inject it.
+	// No HOME isolation: subprocess inherits operator env so ~/.claude
+	// auto-discovery, OAuth keychain reads, and globally installed plugins
+	// all work via their normal code paths. The OAuth-token bridge below
+	// remains as belt-and-suspenders: if the operator's keychain read fails
+	// (e.g., headless server with no DPAPI access), we fall back to reading
+	// .credentials.json directly and injecting ANTHROPIC_AUTH_TOKEN.
 	//
 	// IMPORTANT: OAuth-issued tokens (format "sk-ant-oat01-...") must be
 	// passed via ANTHROPIC_AUTH_TOKEN (bearer), NOT ANTHROPIC_API_KEY.
@@ -131,23 +136,68 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 	// ANTHROPIC_API_KEY with "Invalid API key · Fix external API key", but
 	// accepts the same string in ANTHROPIC_AUTH_TOKEN. ANTHROPIC_API_KEY is
 	// reserved for direct API keys (format "sk-ant-api03-...").
+	baseEnv := os.Environ()
+	// Prepend the brainrot CLI binary's directory to PATH so agents can
+	// invoke `brainrot ...` from inside their workdir without the operator
+	// having to manage PATH themselves. The brainrot-coordination skill
+	// promises this in its CLAUDE.md, so this is load-bearing — without it,
+	// every multi-agent orchestration command in that skill fails with
+	// "command not found".
 	//
-	// Precedence: if the operator already set ANTHROPIC_API_KEY OR
-	// ANTHROPIC_AUTH_TOKEN in their env, that wins (they're explicitly
-	// telling us how to authenticate). If .credentials.json is missing or
-	// malformed, we log and let --bare fail loudly rather than silently
-	// working around it.
+	// Resolution precedence:
+	//   1. BRAINROT_CLI_BIN env override (operator-set)
+	//   2. exec.LookPath("brainrot") — works if operator already has it on PATH
+	//   3. Sibling of the daemon binary itself (brainrot.exe and daemon.exe
+	//      are built together from backend/, so they usually sit side by side)
+	if path := resolveBrainrotBin(); path != "" {
+		baseEnv = prependPathDir(baseEnv, filepath.Dir(path))
+	} else {
+		log.Printf("brainrot CLI not found (BRAINROT_CLI_BIN unset, not in PATH, no sibling of daemon binary); agents in this daemon won't be able to call `brainrot`")
+	}
+	// Skill-listing budget: claude defaults to 1% of context window
+	// (~10 KB on a 1M window), which is too small once the operator has
+	// any meaningful set of plugins/user-scope skills installed (gstack +
+	// superpowers alone push past 60 skills). When the listing overflows,
+	// claude drops entire descriptions on the skills it has called LEAST,
+	// which always includes the brainrot-coordination skills we just
+	// staged — they get stripped to bare names and the model can't grep
+	// them. Set a generous 50 KB budget so descriptions survive at the
+	// scales we see in practice. Operator overrides still win because we
+	// don't clobber if the env var is already set.
+	if !envHasKey(baseEnv, "SLASH_COMMAND_TOOL_CHAR_BUDGET") {
+		baseEnv = append(baseEnv, "SLASH_COMMAND_TOOL_CHAR_BUDGET=50000")
+	}
 	if !envHasKey(baseEnv, "ANTHROPIC_API_KEY") && !envHasKey(baseEnv, "ANTHROPIC_AUTH_TOKEN") {
 		if srcHome, err := os.UserHomeDir(); err == nil && srcHome != "" {
 			credsPath := filepath.Join(srcHome, ".claude", ".credentials.json")
 			if tok, err := readOAuthAccessToken(credsPath); err == nil {
 				baseEnv = append(baseEnv, "ANTHROPIC_AUTH_TOKEN="+tok)
-			} else {
-				log.Printf("oauth bridge: skipping ANTHROPIC_AUTH_TOKEN injection: %v", err)
 			}
+			// Silent on failure: with no isolation the keychain path
+			// usually works without this fallback. Logging every miss
+			// would be noisy.
 		}
 	}
 	cmd.Env = mergeEnv(baseEnv, task.CustomEnv)
+
+	// Inject BRAINROT_TOKEN + BRAINROT_SERVER_URL last so they cannot be
+	// shadowed by anything in task.CustomEnv. The agent-owner-supplied
+	// custom_env is whitelisted server-side to ANTHROPIC_*/MCP_*/CLAUDE_*
+	// prefixes anyway, but defense-in-depth: keep the brainrot CLI's auth
+	// inputs entirely under daemon control.
+	if task.BrainrotToken != "" {
+		cmd.Env = append(cmd.Env, "BRAINROT_TOKEN="+task.BrainrotToken)
+	}
+	// Server URL injection: the agent's `brainrot ...` CLI defaults to
+	// localhost:8080. In production that won't be right (daemon might be on
+	// a different host), so prefer the daemon's own configured server URL
+	// passed through BRAINROT_SERVER_URL_FOR_AGENT (or fall back to the
+	// daemon's own BRAINROT_SERVER_URL if set). In dev where everything is
+	// on localhost:8080, the CLI default already works so this is mostly a
+	// no-op.
+	if v := os.Getenv("BRAINROT_SERVER_URL_FOR_AGENT"); v != "" {
+		cmd.Env = append(cmd.Env, "BRAINROT_SERVER_URL="+v)
+	}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -339,36 +389,65 @@ func envHasKey(env []string, key string) bool {
 	return false
 }
 
-// seedIsolatedHome creates the per-(card, agent) scratch HOME, copies the
-// claude CLI auth files from the daemon operator's real HOME, and writes
-// the agent plugin tree. Returns the path to the plugin root (suitable for
-// --plugin-dir) or "" when the agent has no skills.
-//
-// What we copy:
-//   - $HOME/.claude.json          (CLI state / preferences, NOT the .claude/ dir)
-//   - $HOME/.claude/.credentials.json  (OAuth credentials, if present)
-//
-// What we DELIBERATELY DO NOT copy:
-//   - $HOME/.claude/projects/     ← session jsonl directory. Leaving it absent
-//     means Claude CLI builds up its OWN session history under this isolated
-//     HOME, which is exactly what we want: same (card, agent) reuses workdir +
-//     HOME across runs, so the jsonl persists locally and --resume works.
-//   - $HOME/.claude/plugins/, hooks, etc.
-//
-// This function is idempotent: calling it on a HOME that already has
-// .claude.json and .credentials.json from a previous run is safe — they get
-// overwritten with the operator's current versions, so credential refreshes
-// propagate on the next run.
-func seedIsolatedHome(homeDir string, task backend.Task) (string, error) {
-	if err := os.MkdirAll(filepath.Join(homeDir, ".claude"), 0o755); err != nil {
-		return "", err
+// resolveBrainrotBin finds the brainrot CLI binary, returning an absolute path
+// to a regular file or "" if not found. Precedence: BRAINROT_CLI_BIN env >
+// $PATH > sibling of the running daemon binary. Directory or non-file paths
+// are rejected at every step — the caller takes filepath.Dir() of the result
+// to build a PATH entry, so a directory would silently prepend its *parent*.
+func resolveBrainrotBin() string {
+	isFile := func(p string) bool {
+		fi, err := os.Stat(p)
+		return err == nil && !fi.IsDir()
 	}
-	srcHome, err := os.UserHomeDir()
-	if err == nil && srcHome != "" {
-		copyIfExists(filepath.Join(srcHome, ".claude.json"), filepath.Join(homeDir, ".claude.json"))
-		copyIfExists(filepath.Join(srcHome, ".claude", ".credentials.json"), filepath.Join(homeDir, ".claude", ".credentials.json"))
+	if p := os.Getenv("BRAINROT_CLI_BIN"); p != "" && isFile(p) {
+		return p
 	}
-	return writeAgentPlugin(homeDir, task)
+	if p, err := exec.LookPath("brainrot"); err == nil && isFile(p) {
+		return p
+	}
+	// Fallback: sibling of the daemon binary. Use os.Executable rather than
+	// os.Args[0] — args[0] can be a relative path or a shimmed name on
+	// Windows.
+	if self, err := os.Executable(); err == nil {
+		name := "brainrot"
+		// Windows daemon binary is daemon.exe; the CLI sibling is brainrot.exe.
+		if strings.HasSuffix(strings.ToLower(self), ".exe") {
+			name = "brainrot.exe"
+		}
+		candidate := filepath.Join(filepath.Dir(self), name)
+		if isFile(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// prependPathDir returns a copy of env with dir prepended to the PATH entry
+// (creating it if absent). Handles Windows's case-insensitive PATH variants
+// (`Path`, `PATH`, `path`) by matching with strings.EqualFold.
+//
+// An empty dir is a no-op: prepending "" with the OS separator would insert an
+// empty path entry, which Windows interprets as the current working directory
+// — a classic search-path injection vector. Today only one caller passes a
+// resolved path, but the guard makes the helper safe for future callers.
+func prependPathDir(env []string, dir string) []string {
+	if dir == "" {
+		return env
+	}
+	out := make([]string, len(env))
+	copy(out, env)
+	sep := string(os.PathListSeparator)
+	for i, kv := range out {
+		eq := strings.IndexByte(kv, '=')
+		if eq < 0 {
+			continue
+		}
+		if strings.EqualFold(kv[:eq], "PATH") {
+			out[i] = kv[:eq] + "=" + dir + sep + kv[eq+1:]
+			return out
+		}
+	}
+	return append(out, "PATH="+dir)
 }
 
 // skillNameRE is duplicated from internal/service/agent.go as defense in
@@ -377,213 +456,186 @@ func seedIsolatedHome(homeDir string, task backend.Task) (string, error) {
 // "../etc" could otherwise escape skillsRoot via filepath.Join.
 var skillNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
-// pluginNameRE mirrors validatePluginName in internal/service/agent.go: same
-// alphabet as agent handles, length 1..64. Defense in depth — the service is
-// authoritative, but the daemon must not trust snapshot contents (a tampered
-// PluginName like "../escape" could otherwise reach the plugin manifest dir
-// via filepath.Join).
-// Character class mirrors service-layer validatePluginName: any Unicode
-// letter or digit, plus underscore and dash. \p{L} covers letters
-// (incl. CJK like 脚本); \p{N} covers digits in all scripts to match the
-// service-layer use of unicode.IsDigit. ASCII a-zA-Z0-9 are a strict
-// subset of \p{L}\p{N} but kept explicit for grep-ability.
-var pluginNameRE = regexp.MustCompile(`^[a-zA-Z0-9_\-\p{L}\p{N}]{1,64}$`)
-
 // commandNameRE / subagentNameRE share skillNameRE's alphabet. Kept as
 // separate vars so future product moves (e.g. relaxing one) don't quietly
 // drag the others along. Defense in depth, same rationale as skillNameRE.
 var commandNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 var subagentNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
-// derivePluginName returns the plugin name to write into plugin.json. Empty
-// PluginName means "derive from AgentHandle". AgentHandle is itself guarded
-// by the service-layer validator; both are re-validated here as defense in
-// depth before any filesystem write.
-func derivePluginName(task backend.Task) (string, error) {
-	name := task.PluginName
-	if name == "" {
-		name = task.AgentHandle
-	}
-	if !pluginNameRE.MatchString(name) {
-		return "", fmt.Errorf("plugin name %q: invalid (must match %s)", name, pluginNameRE)
-	}
-	return name, nil
-}
-
-// writeAgentPlugin materializes the agent as a single Claude Code plugin
-// tree under <homeDir>/.brainrot-plugin/. Returns the absolute path of the
-// plugin root (suitable for --plugin-dir), or "" when the agent has nothing
-// to load — no skills, commands, subagents, hooks, or MCP servers — in
-// which case --plugin-dir must NOT be passed.
+// stageWorkdirClaudeDir wipes <workdir>/.claude/ and rewrites it from the
+// task snapshot. Both UI-defined agent intrinsics (Skills / Commands /
+// Subagents / Hooks) and unpacked attached plugins land in the same tree as
+// LOOSE files at canonical project-scope paths, with no namespace prefix:
 //
-// Layout (per https://code.claude.com/docs/en/plugins):
-//
-//	<homeDir>/.brainrot-plugin/
-//	├── .claude-plugin/
-//	│   └── plugin.json        {"name": "<derived>", "mcpServers": {...}}
+//	<workdir>/.claude/
 //	├── skills/<name>/SKILL.md
 //	├── commands/<name>.md
 //	├── agents/<name>.md
-//	└── hooks/hooks.json       (only when task.Hooks is a non-empty object)
+//	└── settings.json        {"hooks": {...}}    (only when hooks present)
 //
-// MCP fold-in: the per-agent MCP config (task.MCPConfig) is embedded in
-// plugin.json under "mcpServers" rather than written to a separate
-// .mcp.json + --mcp-config flag. One delivery channel, one tree.
+// Why these paths: claude scans them automatically at startup (no --bare,
+// no --plugin-dir), keyed off the spawn cwd. So a skill at
+// <workdir>/.claude/skills/dispatch/SKILL.md becomes /dispatch — a bare
+// slash command, indistinguishable from a hand-authored project skill.
 //
-// Because per-card-workdir reuses the same isolated HOME across runs for
-// the same (card, agent), we RemoveAll the plugin root first so stale
-// content from a prior config does not linger. We also clean up the LEGACY
-// auto-discovery location at <homeDir>/.claude/skills/ — older daemon
-// versions wrote there; with --bare on the CLI side it would no longer be
-// loaded anyway, but stale files on disk are still a footgun. The sibling
-// .credentials.json under <homeDir>/.claude/ is preserved.
-func writeAgentPlugin(homeDir string, task backend.Task) (string, error) {
-	pluginRoot := filepath.Join(homeDir, ".brainrot-plugin")
-	if err := os.RemoveAll(pluginRoot); err != nil {
-		return "", err
+// Why wipe first: the per-(card, agent) workdir is reused across runs, so
+// stale files from a prior agent config would otherwise linger and load
+// alongside the current snapshot. Each run regenerates from scratch.
+//
+// Collision rules: agent intrinsic always wins over any plugin's same-named
+// file (intrinsics are written first; plugin entries that would clobber are
+// skipped with a WARN log). Between plugins, first-attached wins, mirroring
+// the prior behavior of overlayPlugins.
+//
+// Trust-dialog pre-acceptance: also writes hasTrustDialogAccepted: true to
+// ~/.claude.json's projects.<workdir> entry. Without this, claude -p
+// silently skips hooks / allowed-tools / .mcp.json from the workdir
+// (verified empirically on claude 2.1.152). Skills themselves load without
+// it; the other three trust-gated features do not.
+func stageWorkdirClaudeDir(workdir string, task backend.Task) error {
+	claudeDir := filepath.Join(workdir, ".claude")
+	if err := os.RemoveAll(claudeDir); err != nil {
+		return fmt.Errorf("wipe %s: %w", claudeDir, err)
 	}
-	// Defense-in-depth: blow away the legacy skills subtree only (not all of
-	// <homeDir>/.claude/ — that holds .credentials.json).
-	if err := os.RemoveAll(filepath.Join(homeDir, ".claude", "skills")); err != nil {
-		return "", err
-	}
-
-	hasMCP := len(task.MCPConfig) > 0
-	hasHooks := len(task.Hooks) > 0 && !rawIsEmptyJSONObject(task.Hooks)
-	hasPlugins := false
-	for _, p := range task.Plugins {
-		if p.CachedZipPath != "" {
-			hasPlugins = true
-			break
-		}
-	}
-	hasAnything := len(task.Skills) > 0 ||
-		len(task.Commands) > 0 ||
-		len(task.Subagents) > 0 ||
-		hasHooks ||
-		hasMCP ||
-		hasPlugins
-	if !hasAnything {
-		return "", nil
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		return err
 	}
 
-	pluginName, err := derivePluginName(task)
-	if err != nil {
-		return "", err
-	}
+	intrinsicSkills := make(map[string]bool, len(task.Skills))
+	intrinsicCmds := make(map[string]bool, len(task.Commands))
+	intrinsicSubs := make(map[string]bool, len(task.Subagents))
 
-	// Manifest dir + plugin.json (with optional mcpServers fold-in).
-	manifestDir := filepath.Join(pluginRoot, ".claude-plugin")
-	if err := os.MkdirAll(manifestDir, 0o755); err != nil {
-		return "", err
-	}
-	manifest := map[string]any{"name": pluginName}
-	if hasMCP {
-		// task.MCPConfig is the raw user-provided MCP config object. The
-		// Claude Code plugin spec keys it as "mcpServers" inside plugin.json.
-		// If the user already wrapped their config with that key, unwrap to
-		// avoid {"mcpServers":{"mcpServers":{...}}}.
-		if inner, ok := task.MCPConfig["mcpServers"]; ok && len(task.MCPConfig) == 1 {
-			manifest["mcpServers"] = inner
-		} else {
-			manifest["mcpServers"] = task.MCPConfig
-		}
-	}
-	manifestBytes, _ := json.MarshalIndent(manifest, "", "  ")
-	if err := os.WriteFile(filepath.Join(manifestDir, "plugin.json"), manifestBytes, 0o644); err != nil {
-		return "", err
-	}
-
-	// skills/<name>/SKILL.md.
+	// 1. Intrinsic skills → <claudeDir>/skills/<name>/SKILL.md
 	if len(task.Skills) > 0 {
-		skillsRoot := filepath.Join(pluginRoot, "skills")
+		skillsRoot := filepath.Join(claudeDir, "skills")
 		if err := os.MkdirAll(skillsRoot, 0o755); err != nil {
-			return "", err
+			return err
 		}
-		seen := make(map[string]bool, len(task.Skills))
 		for _, s := range task.Skills {
 			if !skillNameRE.MatchString(s.Name) {
-				return "", fmt.Errorf("skill %q: invalid name", s.Name)
+				return fmt.Errorf("skill %q: invalid name", s.Name)
 			}
 			lc := strings.ToLower(s.Name)
-			if seen[lc] {
-				return "", fmt.Errorf("skill name conflict (case-insensitive): %q", s.Name)
+			if intrinsicSkills[lc] {
+				return fmt.Errorf("skill name conflict (case-insensitive): %q", s.Name)
 			}
-			seen[lc] = true
+			intrinsicSkills[lc] = true
 			dir := filepath.Join(skillsRoot, s.Name)
 			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return "", err
+				return err
 			}
 			if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(s.Content), 0o644); err != nil {
-				return "", err
+				return err
 			}
 		}
 	}
 
-	// commands/<name>.md.
+	// 2. Intrinsic commands → <claudeDir>/commands/<name>.md
 	if len(task.Commands) > 0 {
-		commandsRoot := filepath.Join(pluginRoot, "commands")
+		commandsRoot := filepath.Join(claudeDir, "commands")
 		if err := os.MkdirAll(commandsRoot, 0o755); err != nil {
-			return "", err
+			return err
 		}
-		seen := make(map[string]bool, len(task.Commands))
 		for _, c := range task.Commands {
 			if !commandNameRE.MatchString(c.Name) {
-				return "", fmt.Errorf("command %q: invalid name", c.Name)
+				return fmt.Errorf("command %q: invalid name", c.Name)
 			}
 			lc := strings.ToLower(c.Name)
-			if seen[lc] {
-				return "", fmt.Errorf("command name conflict (case-insensitive): %q", c.Name)
+			if intrinsicCmds[lc] {
+				return fmt.Errorf("command name conflict (case-insensitive): %q", c.Name)
 			}
-			seen[lc] = true
+			intrinsicCmds[lc] = true
 			if err := os.WriteFile(filepath.Join(commandsRoot, c.Name+".md"), []byte(c.Content), 0o644); err != nil {
-				return "", err
+				return err
 			}
 		}
 	}
 
-	// agents/<name>.md.
+	// 3. Intrinsic subagents → <claudeDir>/agents/<name>.md
 	if len(task.Subagents) > 0 {
-		agentsRoot := filepath.Join(pluginRoot, "agents")
+		agentsRoot := filepath.Join(claudeDir, "agents")
 		if err := os.MkdirAll(agentsRoot, 0o755); err != nil {
-			return "", err
+			return err
 		}
-		seen := make(map[string]bool, len(task.Subagents))
 		for _, s := range task.Subagents {
 			if !subagentNameRE.MatchString(s.Name) {
-				return "", fmt.Errorf("subagent %q: invalid name", s.Name)
+				return fmt.Errorf("subagent %q: invalid name", s.Name)
 			}
 			lc := strings.ToLower(s.Name)
-			if seen[lc] {
-				return "", fmt.Errorf("subagent name conflict (case-insensitive): %q", s.Name)
+			if intrinsicSubs[lc] {
+				return fmt.Errorf("subagent name conflict (case-insensitive): %q", s.Name)
 			}
-			seen[lc] = true
+			intrinsicSubs[lc] = true
 			if err := os.WriteFile(filepath.Join(agentsRoot, s.Name+".md"), []byte(s.Content), 0o644); err != nil {
-				return "", err
+				return err
 			}
 		}
 	}
 
-	// hooks/hooks.json — verbatim, more restrictive perms (0o600) since
-	// hooks can carry sensitive shell command strings.
-	if hasHooks {
-		hooksRoot := filepath.Join(pluginRoot, "hooks")
-		if err := os.MkdirAll(hooksRoot, 0o755); err != nil {
-			return "", err
-		}
-		if err := os.WriteFile(filepath.Join(hooksRoot, "hooks.json"), []byte(task.Hooks), 0o600); err != nil {
-			return "", err
+	// 4. Intrinsic hooks → <claudeDir>/settings.json under the "hooks" key.
+	// Project-scope hooks must live in settings.json (verified per docs +
+	// empirical spike): <claudeDir>/hooks/hooks.json is the PLUGIN-scope
+	// path and is not auto-discovered as a project hook source.
+	if len(task.Hooks) > 0 && !rawIsEmptyJSONObject(task.Hooks) {
+		if err := writeSettingsHooks(claudeDir, task.Hooks); err != nil {
+			return err
 		}
 	}
 
-	// Plugin overlay on top of agent intrinsics. Per spec rev2 §3.4:
-	// agent intrinsics win on name conflict; between plugins, first-attached
-	// wins; namespace prefix '<plugin>__' on disk; hooks concatenated.
-	if err := overlayPlugins(pluginRoot, task.Plugins); err != nil {
-		return "", err
+	// 5. Intrinsic MCP config → <workdir>/.mcp.json (project root, NOT
+	// inside .claude/). Per docs, claude auto-discovers .mcp.json at the
+	// project root when launched from that cwd. Wipe the file first in
+	// case a prior run left a stale config; if MCPConfig is empty we just
+	// don't write a new one.
+	mcpFile := filepath.Join(workdir, ".mcp.json")
+	if err := os.Remove(mcpFile); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("wipe %s: %w", mcpFile, err)
+	}
+	if len(task.MCPConfig) > 0 {
+		if err := writeMCPConfig(workdir, task.MCPConfig); err != nil {
+			return err
+		}
 	}
 
-	return pluginRoot, nil
+	// 6. Attached plugins: unpack into the same <claudeDir>/ tree.
+	// Intrinsic-wins / first-attached-wins / hooks-merge handled inside.
+	if err := overlayPluginsIntoClaudeDir(claudeDir, task.Plugins, intrinsicSkills, intrinsicCmds, intrinsicSubs); err != nil {
+		return err
+	}
+
+	// 7. Pre-accept workspace trust dialog so project-scope hooks,
+	// allowed-tools, and .mcp.json servers actually fire under -p.
+	if err := acceptWorkspaceTrust(workdir); err != nil {
+		log.Printf("acceptWorkspaceTrust(%s): %v", workdir, err)
+		// Non-fatal: skills still load. Hooks / allowed-tools / mcp may
+		// silently no-op, which downstream code can observe and handle.
+	}
+
+	return nil
+}
+
+// writeMCPConfig writes <workdir>/.mcp.json. Accepts either the bare
+// {serverName: cfg, ...} shape OR a wrapped {"mcpServers": {...}} shape;
+// the latter is unwrapped before write since .mcp.json itself uses the
+// wrapped form (claude expects "mcpServers" as the top-level key).
+//
+// The wrapping ambiguity comes from the same UI form being able to feed
+// both plugin.json's mcpServers fold-in (used to need wrapping) and the
+// .mcp.json file (always wrapped). Daemon-side normalization keeps the
+// service from caring.
+func writeMCPConfig(workdir string, cfg map[string]any) error {
+	var servers any
+	if inner, ok := cfg["mcpServers"]; ok && len(cfg) == 1 {
+		servers = inner
+	} else {
+		servers = cfg
+	}
+	out := map[string]any{"mcpServers": servers}
+	b, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(workdir, ".mcp.json"), b, 0o600)
 }
 
 // rawIsEmptyJSONObject mirrors service.isEmptyJSONObject — daemon must not
@@ -610,20 +662,12 @@ func rawIsEmptyJSONObject(raw []byte) bool {
 	return false
 }
 
-func copyIfExists(src, dst string) {
-	in, err := os.ReadFile(src)
-	if err != nil {
-		return
-	}
-	_ = os.WriteFile(dst, in, 0o600)
-}
-
 // readOAuthAccessToken reads the operator's Claude Code OAuth credentials
 // file (typically ~/.claude/.credentials.json) and returns the current
-// access token. Used by Execute to populate ANTHROPIC_AUTH_TOKEN in the
-// subprocess env, because --bare mode skips OAuth/keychain reads (see
-// https://code.claude.com/docs/en/headless and the spec at
-// docs/superpowers/specs/2026-05-23-bare-plugin-dir-isolation-design.md).
+// access token. Used by Execute as a belt-and-suspenders fallback for
+// populating ANTHROPIC_AUTH_TOKEN in the subprocess env when the operator's
+// keychain path isn't reachable (e.g., headless server with no DPAPI).
+// Without --bare the CLI normally reads keychain on its own.
 //
 // The access token has format "sk-ant-oat01-..." (OAuth Access Token).
 // Empirically on CLI 2.1.150, this token is accepted via ANTHROPIC_AUTH_TOKEN
@@ -650,44 +694,3 @@ func readOAuthAccessToken(path string) (string, error) {
 	return creds.ClaudeAiOauth.AccessToken, nil
 }
 
-// isolateClaudeEnv strips env vars that point the claude CLI at the daemon
-// operator's personal config (plugins, hooks, memory, session history) and
-// replaces them with a per-run scratch dir, so each agent run starts from a
-// clean Claude Code state.
-func isolateClaudeEnv(base []string, homeDir string) []string {
-	stripped := map[string]bool{
-		"HOME":               true,
-		"USERPROFILE":        true,
-		"APPDATA":            true,
-		"LOCALAPPDATA":       true,
-		"XDG_CONFIG_HOME":    true,
-		"XDG_DATA_HOME":      true,
-		"XDG_CACHE_HOME":     true,
-		"CLAUDE_CONFIG_DIR":  true,
-		"CLAUDE_HOME":        true,
-		"CLAUDE_PLUGIN_ROOT": true,
-	}
-	out := make([]string, 0, len(base)+8)
-	for _, kv := range base {
-		eq := strings.IndexByte(kv, '=')
-		if eq < 0 {
-			out = append(out, kv)
-			continue
-		}
-		if stripped[kv[:eq]] {
-			continue
-		}
-		out = append(out, kv)
-	}
-	out = append(out,
-		"HOME="+homeDir,
-		"USERPROFILE="+homeDir,
-		"APPDATA="+filepath.Join(homeDir, "AppData", "Roaming"),
-		"LOCALAPPDATA="+filepath.Join(homeDir, "AppData", "Local"),
-		"XDG_CONFIG_HOME="+filepath.Join(homeDir, ".config"),
-		"XDG_DATA_HOME="+filepath.Join(homeDir, ".local", "share"),
-		"XDG_CACHE_HOME="+filepath.Join(homeDir, ".cache"),
-		"CLAUDE_CONFIG_DIR="+filepath.Join(homeDir, ".claude"),
-	)
-	return out
-}

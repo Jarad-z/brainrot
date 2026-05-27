@@ -41,16 +41,24 @@ type Task struct {
 	// pattern as AssetsDir. Empty when the project has no artifacts yet
 	// or reconciliation failed.
 	ArtifactsDir string
-	// Plugins is the list of attached plugins the daemon must overlay on
-	// top of the agent's own Skills/Commands/Subagents/Hooks when writing
-	// .brainrot-plugin/. Each entry carries enough info to (a) fetch the
-	// zip from the server with sha256 verification, (b) unpack it under a
-	// namespaced prefix on disk, (c) record it in task_context.md.
+	// Plugins is the list of attached plugins the daemon must unpack
+	// alongside the agent's own Skills/Commands/Subagents/Hooks into
+	// <workdir>/.claude/. Each entry carries enough info to (a) fetch the
+	// zip from the server with sha256 verification, (b) unpack its
+	// skills/commands/agents/hooks as LOOSE files into the workdir tree
+	// (no namespace prefix), (c) record it in task_context.md.
 	Plugins []PluginAttachment
 	// ProjectID / WorkspaceID identifiers carried for task_context.md.
 	// (TaskCardID is already above; WorkspaceID too. ProjectID is the only
 	// new addition.)
 	ProjectID string
+	// BrainrotToken is a short-lived PAT (~2h TTL) minted by the server for
+	// the runtime owner. Backend implementations must inject it into the
+	// spawned agent's env as BRAINROT_TOKEN so the agent's in-workdir
+	// `brainrot ...` CLI calls authenticate. Empty means mint failed
+	// upstream — backend should still spawn the agent (only CLI calls will
+	// 401). NEVER write this to disk or log it.
+	BrainrotToken string
 }
 
 // PluginAttachment mirrors protocol.PluginAttachment daemon-side.

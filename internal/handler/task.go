@@ -64,7 +64,9 @@ func (h *TaskHandler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 type patchTaskReq struct {
-	Status *string `json:"status,omitempty"`
+	Status  *string `json:"status,omitempty"`
+	Title   *string `json:"title,omitempty"`
+	Summary *string `json:"summary,omitempty"`
 }
 
 func (h *TaskHandler) Patch(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +79,12 @@ func (h *TaskHandler) Patch(w http.ResponseWriter, r *http.Request) {
 	caller := middleware.MustUserID(r.Context())
 	if req.Status != nil {
 		if err := h.Svc.SetStatus(r.Context(), caller, id, *req.Status); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	if req.Title != nil || req.Summary != nil {
+		if err := h.Svc.UpdateMeta(r.Context(), caller, id, req.Title, req.Summary); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}

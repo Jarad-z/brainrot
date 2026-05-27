@@ -17,40 +17,35 @@ import (
 	"github.com/zhangtema/brainrot/internal/daemon/backend"
 )
 
-// overlayPlugins materializes the attached plugins on top of the agent's
-// own .brainrot-plugin/ tree. Called from writeAgentPlugin AFTER the agent
-// intrinsics are written (skills/commands/agents/hooks). Same homeDir+
-// pluginRoot semantics.
+// overlayPluginsIntoClaudeDir unpacks each attached plugin's zip into
+// <claudeDir>/{skills,commands,agents}/ as LOOSE files, with no namespace
+// prefix. Called from stageWorkdirClaudeDir AFTER the agent intrinsics are
+// already on disk. The intrinsic{Skills,Cmds,Subs} sets are the names
+// already claimed by intrinsics — plugin entries that would collide are
+// skipped with a WARN log.
 //
-// Conflict resolution rules (matching the spec §3.4):
-//   - Agent intrinsic wins on same name → skip the plugin's file (log WARN).
+// Conflict resolution:
+//   - Agent intrinsic always wins on same name → skip the plugin's file.
 //   - Between plugins, first-attached wins → skip the second occurrence.
-//   - Plugin items get a "<plugin-name>__" filesystem prefix so they don't
-//     collide visually with intrinsic files. Skill descriptions in the
-//     frontmatter are unchanged → model still picks them by description.
-//   - hooks/hooks.json: each plugin's hooks merged into the existing file
-//     (lifecycle keys concatenated). v1: no de-dup. Agent's entries first,
-//     then plugins in attach order.
+//   - hooks/hooks.json from any plugin is merged into <claudeDir>/settings.json
+//     under the "hooks" key (lifecycle arrays concatenated, no de-dup).
 //
 // Per-plugin failures are LOGGED, not fatal. A failed plugin is omitted;
-// the task continues with what we did manage to write. This keeps a flaky
-// network or one corrupt blob from blocking unrelated work.
-func overlayPlugins(pluginRoot string, attachments []backend.PluginAttachment) error {
+// the task continues with what we did manage to write. Keeps a flaky cache
+// or one corrupt blob from blocking unrelated work.
+func overlayPluginsIntoClaudeDir(
+	claudeDir string,
+	attachments []backend.PluginAttachment,
+	intrinsicSkills, intrinsicCmds, intrinsicSubs map[string]bool,
+) error {
 	if len(attachments) == 0 {
 		return nil
 	}
-
-	// Index the agent-intrinsic names so we can detect collisions cheaply.
-	intrinsicSkills, _ := listDirEntries(filepath.Join(pluginRoot, "skills"))
-	intrinsicCmds, _ := listDirEntries(filepath.Join(pluginRoot, "commands"))
-	intrinsicSubs, _ := listDirEntries(filepath.Join(pluginRoot, "agents"))
-	intrinsic := func(set map[string]bool, name string) bool { return set[strings.ToLower(name)] }
 
 	pluginSeenSkill := map[string]bool{}
 	pluginSeenCmd := map[string]bool{}
 	pluginSeenSub := map[string]bool{}
 
-	// Process attachments in caller order (= attach-order = first wins).
 	for _, a := range attachments {
 		if a.CachedZipPath == "" {
 			log.Printf("plugin overlay: skip %q (no cached zip)", a.PluginName)
@@ -61,11 +56,10 @@ func overlayPlugins(pluginRoot string, attachments []backend.PluginAttachment) e
 			continue
 		}
 
-		if err := overlayOnePlugin(pluginRoot, a, overlayCtx{
+		if err := overlayOnePluginIntoClaudeDir(claudeDir, a, overlayCtx{
 			intrinsicSkills: intrinsicSkills,
 			intrinsicCmds:   intrinsicCmds,
 			intrinsicSubs:   intrinsicSubs,
-			intrinsic:       intrinsic,
 			seenSkill:       pluginSeenSkill,
 			seenCmd:         pluginSeenCmd,
 			seenSub:         pluginSeenSub,
@@ -81,14 +75,13 @@ type overlayCtx struct {
 	intrinsicSkills map[string]bool
 	intrinsicCmds   map[string]bool
 	intrinsicSubs   map[string]bool
-	intrinsic       func(map[string]bool, string) bool
 
 	seenSkill map[string]bool
 	seenCmd   map[string]bool
 	seenSub   map[string]bool
 }
 
-func overlayOnePlugin(pluginRoot string, a backend.PluginAttachment, oc overlayCtx) error {
+func overlayOnePluginIntoClaudeDir(claudeDir string, a backend.PluginAttachment, oc overlayCtx) error {
 	// Final defense-in-depth: re-verify checksum at unpack time. The
 	// daemon-level fetcher already verified before atomic-renaming into
 	// place, but cache corruption (disk error, parallel mutation) would
@@ -109,7 +102,7 @@ func overlayOnePlugin(pluginRoot string, a backend.PluginAttachment, oc overlayC
 	}
 	defer zr.Close()
 
-	// Sort entries for deterministic conflict-resolution order (within one plugin).
+	// Sort entries for deterministic conflict-resolution order within one plugin.
 	entries := make([]*zip.File, 0, len(zr.File))
 	for _, f := range zr.File {
 		if !f.FileInfo().Mode().IsRegular() || f.FileInfo().IsDir() {
@@ -119,10 +112,8 @@ func overlayOnePlugin(pluginRoot string, a backend.PluginAttachment, oc overlayC
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 
-	prefix := strings.ToLower(a.PluginName) + "__"
-
-	// Collect this plugin's hooks separately so we can merge into the
-	// final hooks/hooks.json after all entries are walked.
+	// Collect this plugin's hooks separately so we can merge into
+	// settings.json after all entries are walked.
 	var pluginHooks json.RawMessage
 
 	for _, f := range entries {
@@ -142,8 +133,9 @@ func overlayOnePlugin(pluginRoot string, a backend.PluginAttachment, oc overlayC
 		}
 		top, rest, hasSlash := strings.Cut(clean, "/")
 		if !hasSlash {
-			// plugin.json / README.md at root — skipped (we don't merge
-			// metadata; the agent's plugin.json wins).
+			// plugin.json / README.md at root — skipped (no metadata
+			// surface in project-scope, and the manifest's name is
+			// irrelevant once skills are loose files).
 			continue
 		}
 
@@ -153,23 +145,24 @@ func overlayOnePlugin(pluginRoot string, a backend.PluginAttachment, oc overlayC
 			if !pluginNameSafe(name) || supportPath == "" {
 				continue
 			}
-			if oc.intrinsic(oc.intrinsicSkills, name) {
+			key := strings.ToLower(name)
+			if oc.intrinsicSkills[key] {
 				log.Printf("plugin overlay: %q skill %q shadowed by agent intrinsic", a.PluginName, name)
 				continue
 			}
-			key := strings.ToLower(name)
-			if oc.seenSkill[prefix+key] {
+			if oc.seenSkill[key] {
 				continue
 			}
-			if isFirstWinsCollision(oc.seenSkill, prefix+key) {
-				continue
-			}
-			outDir := filepath.Join(pluginRoot, "skills", prefix+name)
+			outDir := filepath.Join(claudeDir, "skills", name)
 			outPath := filepath.Join(outDir, filepath.FromSlash(supportPath))
-			if err := writeEntry(outPath, f, pluginRoot); err != nil {
+			if err := writeEntry(outPath, f, claudeDir); err != nil {
 				return err
 			}
-			oc.seenSkill[prefix+key] = true
+			// Mark seen on every write so later supporting-file entries
+			// for the SAME skill don't bump us out (write all of them),
+			// but ALSO so a different plugin with the same skill name
+			// loses to this one.
+			oc.seenSkill[key] = true
 		case "commands":
 			// commands/<name>.md only
 			if strings.Contains(rest, "/") || !strings.HasSuffix(rest, ".md") {
@@ -179,19 +172,19 @@ func overlayOnePlugin(pluginRoot string, a backend.PluginAttachment, oc overlayC
 			if !pluginNameSafe(name) {
 				continue
 			}
-			if oc.intrinsic(oc.intrinsicCmds, name) {
+			key := strings.ToLower(name)
+			if oc.intrinsicCmds[key] {
 				log.Printf("plugin overlay: %q command %q shadowed by agent intrinsic", a.PluginName, name)
 				continue
 			}
-			key := strings.ToLower(name)
-			if oc.seenCmd[prefix+key] {
+			if oc.seenCmd[key] {
 				continue
 			}
-			outPath := filepath.Join(pluginRoot, "commands", prefix+name+".md")
-			if err := writeEntry(outPath, f, pluginRoot); err != nil {
+			outPath := filepath.Join(claudeDir, "commands", name+".md")
+			if err := writeEntry(outPath, f, claudeDir); err != nil {
 				return err
 			}
-			oc.seenCmd[prefix+key] = true
+			oc.seenCmd[key] = true
 		case "agents":
 			if strings.Contains(rest, "/") || !strings.HasSuffix(rest, ".md") {
 				continue
@@ -200,19 +193,19 @@ func overlayOnePlugin(pluginRoot string, a backend.PluginAttachment, oc overlayC
 			if !pluginNameSafe(name) {
 				continue
 			}
-			if oc.intrinsic(oc.intrinsicSubs, name) {
+			key := strings.ToLower(name)
+			if oc.intrinsicSubs[key] {
 				log.Printf("plugin overlay: %q sub-agent %q shadowed by agent intrinsic", a.PluginName, name)
 				continue
 			}
-			key := strings.ToLower(name)
-			if oc.seenSub[prefix+key] {
+			if oc.seenSub[key] {
 				continue
 			}
-			outPath := filepath.Join(pluginRoot, "agents", prefix+name+".md")
-			if err := writeEntry(outPath, f, pluginRoot); err != nil {
+			outPath := filepath.Join(claudeDir, "agents", name+".md")
+			if err := writeEntry(outPath, f, claudeDir); err != nil {
 				return err
 			}
-			oc.seenSub[prefix+key] = true
+			oc.seenSub[key] = true
 		case "hooks":
 			if rest != "hooks.json" {
 				continue
@@ -226,29 +219,45 @@ func overlayOnePlugin(pluginRoot string, a backend.PluginAttachment, oc overlayC
 	}
 
 	if len(pluginHooks) > 0 {
-		if err := mergeHooks(pluginRoot, pluginHooks); err != nil {
+		if err := mergeHooksIntoSettings(claudeDir, pluginHooks); err != nil {
 			return fmt.Errorf("merge hooks: %w", err)
 		}
 	}
 	return nil
 }
 
-// mergeHooks reads the existing hooks/hooks.json (if any) and appends each
-// lifecycle event array from `incoming`. Both sides MUST be JSON objects
-// whose top-level keys map to arrays — that's the upstream Claude Code
-// hooks.json shape. Any other shape on either side is logged and skipped
-// (we don't crash the run on a malformed hooks file).
-func mergeHooks(pluginRoot string, incoming json.RawMessage) error {
-	hooksDir := filepath.Join(pluginRoot, "hooks")
-	hooksFile := filepath.Join(hooksDir, "hooks.json")
-	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+// writeSettingsHooks creates or rewrites <claudeDir>/settings.json so its
+// "hooks" key matches the supplied raw JSON object. Used for the agent's
+// own intrinsic hooks (the first writer; plugin hooks layer on top via
+// mergeHooksIntoSettings).
+//
+// Perms are 0o600 because hook commands can carry shell strings worth
+// protecting from other local users.
+func writeSettingsHooks(claudeDir string, hooks json.RawMessage) error {
+	settings, err := readOrInitSettings(claudeDir)
+	if err != nil {
+		return err
+	}
+	settings["hooks"] = hooks
+	return writeSettings(claudeDir, settings)
+}
+
+// mergeHooksIntoSettings reads <claudeDir>/settings.json, deep-merges the
+// supplied hooks object into its "hooks" key (lifecycle arrays
+// concatenated), and writes the result back. Mirrors the old mergeHooks
+// semantics but targets project-scope settings.json instead of the
+// plugin-scope hooks/hooks.json (which is not auto-discovered as a
+// project hook source).
+func mergeHooksIntoSettings(claudeDir string, incoming json.RawMessage) error {
+	settings, err := readOrInitSettings(claudeDir)
+	if err != nil {
 		return err
 	}
 
 	current := map[string]json.RawMessage{}
-	if existing, err := os.ReadFile(hooksFile); err == nil && len(existing) > 0 {
-		if err := json.Unmarshal(existing, &current); err != nil {
-			log.Printf("plugin overlay: existing hooks.json malformed, replacing: %v", err)
+	if raw, ok := settings["hooks"]; ok && len(raw) > 0 {
+		if err := json.Unmarshal(raw, &current); err != nil {
+			log.Printf("plugin overlay: existing settings.json hooks malformed, replacing: %v", err)
 			current = map[string]json.RawMessage{}
 		}
 	}
@@ -272,11 +281,137 @@ func mergeHooks(pluginRoot string, incoming json.RawMessage) error {
 		}
 	}
 
-	b, err := json.MarshalIndent(current, "", "  ")
+	mergedRaw, err := json.Marshal(current)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(hooksFile, b, 0o600)
+	settings["hooks"] = mergedRaw
+	return writeSettings(claudeDir, settings)
+}
+
+func readOrInitSettings(claudeDir string) (map[string]json.RawMessage, error) {
+	settingsFile := filepath.Join(claudeDir, "settings.json")
+	out := map[string]json.RawMessage{}
+	existing, err := os.ReadFile(settingsFile)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return out, nil
+		}
+		return nil, err
+	}
+	if len(existing) == 0 {
+		return out, nil
+	}
+	if err := json.Unmarshal(existing, &out); err != nil {
+		log.Printf("plugin overlay: existing settings.json malformed, replacing: %v", err)
+		return map[string]json.RawMessage{}, nil
+	}
+	return out, nil
+}
+
+func writeSettings(claudeDir string, settings map[string]json.RawMessage) error {
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(claudeDir, "settings.json"), b, 0o600)
+}
+
+// acceptWorkspaceTrust ensures ~/.claude.json's
+// projects.<absolute-workdir>.hasTrustDialogAccepted is true, so claude -p
+// will actually run project-scope hooks, honor allowed-tools, and load
+// .mcp.json servers from <workdir>/.claude/. Without this, those features
+// are silently no-op'd under -p (skills themselves load either way).
+//
+// Idempotent: leaves all other fields on the project entry alone, and
+// merges into whatever shape the operator's foreground claude wrote.
+//
+// Path keying matches what claude itself writes: absolute path with
+// forward-slash separators on every platform. We compute the same form
+// from `workdir` before lookup/write.
+func acceptWorkspaceTrust(workdir string) error {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return fmt.Errorf("user home dir unavailable: %w", err)
+	}
+	abs, err := filepath.Abs(workdir)
+	if err != nil {
+		return fmt.Errorf("abs(%s): %w", workdir, err)
+	}
+	key := filepath.ToSlash(abs)
+
+	path := filepath.Join(home, ".claude.json")
+	raw, err := os.ReadFile(path)
+	root := map[string]json.RawMessage{}
+	switch {
+	case err == nil:
+		if len(raw) > 0 {
+			if jerr := json.Unmarshal(raw, &root); jerr != nil {
+				return fmt.Errorf("parse ~/.claude.json: %w", jerr)
+			}
+		}
+	case os.IsNotExist(err):
+		// Build a fresh object.
+	default:
+		return fmt.Errorf("read ~/.claude.json: %w", err)
+	}
+
+	projects := map[string]map[string]any{}
+	if rawProjects, ok := root["projects"]; ok && len(rawProjects) > 0 {
+		if err := json.Unmarshal(rawProjects, &projects); err != nil {
+			return fmt.Errorf("parse projects: %w", err)
+		}
+	}
+
+	entry := projects[key]
+	if entry == nil {
+		// Minimal shape the claude CLI tolerates. Other fields the CLI
+		// expects (history, lastSessionId, etc.) are filled in lazily on
+		// first interactive use; we don't need them for -p trust gating.
+		entry = map[string]any{
+			"allowedTools":                            []any{},
+			"history":                                 []any{},
+			"mcpContextUris":                          []any{},
+			"mcpServers":                              map[string]any{},
+			"enabledMcpjsonServers":                   []any{},
+			"disabledMcpjsonServers":                  []any{},
+			"hasClaudeMdExternalIncludesApproved":     false,
+			"hasClaudeMdExternalIncludesWarningShown": false,
+		}
+	}
+	// Idempotent: only write if changing.
+	if existing, ok := entry["hasTrustDialogAccepted"].(bool); ok && existing {
+		return nil
+	}
+	entry["hasTrustDialogAccepted"] = true
+	projects[key] = entry
+
+	projectsRaw, err := json.Marshal(projects)
+	if err != nil {
+		return err
+	}
+	root["projects"] = projectsRaw
+
+	out, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	// Write atomically: writing ~/.claude.json non-atomically races with
+	// the operator's interactive claude session that's almost certainly
+	// reading the file. Same dir → atomic rename is safe.
+	tmp := path + ".brainrot.tmp"
+	if err := os.WriteFile(tmp, out, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func mergeJSONArrays(a, b json.RawMessage) (json.RawMessage, error) {
@@ -294,9 +429,6 @@ func mergeJSONArrays(a, b json.RawMessage) (json.RawMessage, error) {
 // writeTaskContext writes <workdir>/.agent_context/task_context.md so the
 // agent always has a stable on-disk source of truth for the current task
 // identifiers and the list of overlaid plugins.
-//
-// Per spec rev2 §3.4 invariant #5: env-var propagation under --bare is
-// unreliable; agents must `grep` this file to learn the task ID.
 func writeTaskContext(workdir string, task backend.Task) error {
 	dir := filepath.Join(workdir, ".agent_context")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -314,8 +446,8 @@ func writeTaskContext(workdir string, task backend.Task) error {
 	body := fmt.Sprintf(`# Task context
 
 This file is rewritten by the brainrot daemon at every task claim. Parse
-the IDs below with grep — environment variables are not propagated
-reliably under claude's --bare mode.
+the IDs below with grep — environment variables are not reliably
+propagated by every shell wrapper between the daemon and the agent.
 
 **Task ID:** %s
 **Project ID:** %s
@@ -353,42 +485,23 @@ func formatPluginList(names []string) string {
 
 // Helpers ------------------------------------------------------------------
 
-// listDirEntries lists the immediate child names of dir as a lowercased
-// set. Returns an empty (non-nil) set if dir doesn't exist.
-func listDirEntries(dir string) (map[string]bool, error) {
-	out := map[string]bool{}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return out, nil
-		}
-		return out, err
-	}
-	for _, e := range entries {
-		name := e.Name()
-		// commands/<name>.md → strip extension for the key so the collision
-		// check is name-against-name.
-		name = strings.TrimSuffix(name, ".md")
-		out[strings.ToLower(name)] = true
-	}
-	return out, nil
-}
-
 // writeEntryLimit is the maximum bytes any single entry is allowed to
 // occupy after decompression. Mirrors the per-skill content cap on the
 // server side (64 KB). A zip-bomb that lies about UncompressedSize64
 // would otherwise be free to expand without bound through io.Copy.
 const writeEntryLimit = 64 * 1024
 
-func writeEntry(outPath string, f *zip.File, pluginRoot string) error {
+// writeEntry copies one zip file entry to outPath, refusing to write
+// anywhere outside `root`. `root` is the trust boundary the caller wants
+// enforced (e.g. <workdir>/.claude/ when overlaying plugins).
+func writeEntry(outPath string, f *zip.File, root string) error {
 	// Defense in depth: after filepath.Join + .. checks at the caller, the
-	// resulting absolute path must STILL be under pluginRoot. Catches the
+	// resulting absolute path must STILL be under root. Catches the
 	// Windows case where path.Clean (POSIX) leaves backslashes alone but
 	// filepath.Join normalizes them, letting an entry like
 	// "skills/foo/..\..\evil" survive POSIX cleaning and then escape on
-	// disk. We refuse here even though the upper layers should have
-	// already caught it.
-	absRoot, err := filepath.Abs(pluginRoot)
+	// disk.
+	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return err
 	}
@@ -398,7 +511,7 @@ func writeEntry(outPath string, f *zip.File, pluginRoot string) error {
 	}
 	rel, err := filepath.Rel(absRoot, absOut)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("entry %q escapes plugin root", outPath)
+		return fmt.Errorf("entry %q escapes root", outPath)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
@@ -473,8 +586,3 @@ func pluginNameSafe(s string) bool {
 	}
 	return true
 }
-
-// isFirstWinsCollision is a no-op in v1 (first match wins is captured by
-// the seen map itself; this just provides a hook for future "second wins
-// with override flag" logic).
-func isFirstWinsCollision(_ map[string]bool, _ string) bool { return false }

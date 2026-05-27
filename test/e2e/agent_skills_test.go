@@ -20,27 +20,27 @@ import (
 // claude backend does — so e2e can verify the full
 // service→snapshot→daemon→backend path delivers Skills end-to-end.
 type skillsRecorderBackend struct {
-	mu       sync.Mutex
-	script   []backend.Event
-	homeRoot string // filepath.Join(workdir, ".claude_home")
+	mu        sync.Mutex
+	script    []backend.Event
+	claudeDir string // filepath.Join(workdir, ".claude")
 	gotSkills []backend.SkillSpec
 	done      chan struct{}
 }
 
 func (b *skillsRecorderBackend) Execute(ctx context.Context, workdir string, task backend.Task, onEvent func(backend.Event)) error {
 	b.mu.Lock()
-	b.homeRoot = filepath.Join(workdir, ".claude_home")
+	b.claudeDir = filepath.Join(workdir, ".claude")
 	b.gotSkills = append([]backend.SkillSpec(nil), task.Skills...)
 	b.mu.Unlock()
 
-	// Mirror what real Backend.Execute would do for skills: ensure the dir
-	// exists and write each SKILL.md. We deliberately keep this small and
-	// self-contained so the e2e can run without the real `claude` CLI.
-	if err := os.MkdirAll(filepath.Join(b.homeRoot, ".claude", "skills"), 0o755); err != nil {
+	// Mirror what real Backend.Execute would do for skills under the new
+	// no-isolation layout: write each SKILL.md to <workdir>/.claude/skills/
+	// for claude's standard project-scope auto-discovery.
+	if err := os.MkdirAll(filepath.Join(b.claudeDir, "skills"), 0o755); err != nil {
 		return err
 	}
 	for _, s := range task.Skills {
-		dir := filepath.Join(b.homeRoot, ".claude", "skills", s.Name)
+		dir := filepath.Join(b.claudeDir, "skills", s.Name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
@@ -116,17 +116,17 @@ func TestE2E_AgentSkills_WrittenToDisk(t *testing.T) {
 
 	rec.mu.Lock()
 	gotSkills := rec.gotSkills
-	homeRoot := rec.homeRoot
+	claudeDir := rec.claudeDir
 	rec.mu.Unlock()
 
 	require.Len(t, gotSkills, 2, "backend should receive both skills via snapshot")
 	require.Equal(t, "smoke", gotSkills[0].Name)
 	require.Equal(t, "# Smoke\nhello", gotSkills[0].Content)
 
-	b1, err := os.ReadFile(filepath.Join(homeRoot, ".claude", "skills", "smoke", "SKILL.md"))
+	b1, err := os.ReadFile(filepath.Join(claudeDir, "skills", "smoke", "SKILL.md"))
 	require.NoError(t, err)
 	require.Equal(t, "# Smoke\nhello", string(b1))
-	b2, err := os.ReadFile(filepath.Join(homeRoot, ".claude", "skills", "ship", "SKILL.md"))
+	b2, err := os.ReadFile(filepath.Join(claudeDir, "skills", "ship", "SKILL.md"))
 	require.NoError(t, err)
 	require.Equal(t, "# Ship", string(b2))
 }

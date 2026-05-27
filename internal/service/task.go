@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zhangtema/brainrot/internal/events"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
@@ -91,6 +93,63 @@ func (s *Task) SetStatus(ctx context.Context, caller, taskID uuid.UUID, status s
 		return ErrInvalidArg
 	}
 	return s.q.UpdateTaskCardStatus(ctx, dbgen.UpdateTaskCardStatusParams{ID: taskID, Status: status})
+}
+
+// UpdateMeta patches the editable metadata of a task card. Either title or
+// summary (or both) may be supplied; nil pointers mean "leave unchanged" and
+// the sqlc query handles the COALESCE. Empty title (after TrimSpace) is
+// rejected so the kanban / picker never shows an orphan card.
+//
+// Auth mirrors SetStatus: owner/editor only.
+func (s *Task) UpdateMeta(ctx context.Context, caller, taskID uuid.UUID, title, summary *string) error {
+	if title == nil && summary == nil {
+		return ErrInvalidArg
+	}
+	if title != nil && strings.TrimSpace(*title) == "" {
+		return ErrInvalidArg
+	}
+	row, err := s.q.GetTaskCard(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	p, err := s.q.GetProject(ctx, row.ProjectID)
+	if err != nil {
+		return err
+	}
+	if err := s.ws.requireRole(ctx, p.WorkspaceID, caller, RoleOwner, RoleEditor); err != nil {
+		return err
+	}
+
+	params := dbgen.UpdateTaskCardMetaParams{ID: taskID}
+	if title != nil {
+		params.Title = pgtype.Text{String: *title, Valid: true}
+	}
+	if summary != nil {
+		params.Summary = pgtype.Text{String: *summary, Valid: true}
+	}
+	if err := s.q.UpdateTaskCardMeta(ctx, params); err != nil {
+		return err
+	}
+
+	if s.bus != nil {
+		// Build the event payload from the row we already loaded above plus
+		// the patched fields. Don't re-GET — a refetch failure would silently
+		// drop the WS fanout and leave the UI showing stale data with no log.
+		updated := row
+		if title != nil {
+			updated.Title = *title
+		}
+		if summary != nil {
+			updated.Summary = *summary
+		}
+		s.bus.Publish(events.Event{
+			Type:    events.TaskUpdated,
+			Scope:   "project",
+			ID:      updated.ProjectID,
+			Payload: map[string]any{"task": updated},
+		})
+	}
+	return nil
 }
 
 // CancelActiveRun atomically cancels the in-flight run on this card (if any)

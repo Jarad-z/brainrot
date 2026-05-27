@@ -280,7 +280,7 @@ func TestScanNewFiles_OnlyDiffSinceSnapshot(t *testing.T) {
 	}
 }
 
-func TestScanNewFiles_SkipsClaudeHomeAndDotFiles(t *testing.T) {
+func TestScanNewFiles_SkipsClaudeDirAndDotFiles(t *testing.T) {
 	d, _ := newTestDaemon(t)
 	wd, err := d.prepareWorkdir(context.Background(), uuid.New(), uuid.New(), uuid.New(), uuid.New())
 	if err != nil {
@@ -291,7 +291,7 @@ func TestScanNewFiles_SkipsClaudeHomeAndDotFiles(t *testing.T) {
 	before, _ := snapshotWorkdir(wd)
 
 	must := []string{
-		filepath.Join(wd, ".claude_home", ".claude", "projects", "sess_xxx.jsonl"),
+		filepath.Join(wd, ".claude", "skills", "trust-probe", "SKILL.md"),
 		filepath.Join(wd, ".hidden"),
 		filepath.Join(wd, "inputs", "asset.bin"),
 	}

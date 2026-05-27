@@ -32,20 +32,39 @@ type ClaimedTask struct {
 	// project memory, not "everyone else's stuff").
 	Artifacts []ArtifactRef `json:"artifacts"`
 	// Plugins is the set of plugins attached to this agent that the daemon
-	// must overlay onto its .brainrot-plugin/ tree (alongside the agent's
-	// own intrinsics in AgentSnapshot.Skills/Commands/...). Daemon fetches
-	// each version's zip via GET /api/daemon/plugins/{ver_id}/blob and
-	// verifies sha256 against ChecksumSHA256 before unpacking. Empty slice
-	// means no plugins attached → daemon writes only the agent intrinsics
-	// (existing behaviour).
+	// must unpack into <workdir>/.claude/ alongside the agent's own
+	// intrinsics in AgentSnapshot.Skills/Commands/... — each plugin's
+	// skills/commands/agents land as LOOSE files with no namespace prefix,
+	// indistinguishable from intrinsics once on disk. Daemon fetches each
+	// version's zip via GET /api/daemon/plugins/{ver_id}/blob and verifies
+	// sha256 against ChecksumSHA256 before unpacking. Empty slice means no
+	// plugins attached → daemon writes only the agent intrinsics.
 	Plugins []PluginAttachment `json:"plugins"`
+	// BrainrotToken is a freshly-minted, short-lived PAT (~2h TTL) for the
+	// runtime owner (agent_runtime.user_id). Daemon injects it as
+	// BRAINROT_TOKEN in the agent process env so the agent's `brainrot ...`
+	// CLI calls authenticate as that user.
+	//
+	// Identity model (current, "option A"): agent borrows the human owner's
+	// identity. Every API call made via this token is attributed to the user
+	// who registered the daemon, with the user's full RBAC. See
+	// frontend/docs/BACKEND_GAPS.md "Agent identity" for the rationale,
+	// known risks, and the migration plan to per-agent service-accounts.
+	//
+	// Lifecycle: minted in service.Runtime.ClaimTasks, never written to
+	// disk, expires automatically. Empty string means mint failed (server
+	// logs the cause) — daemon still spawns the agent so non-CLI workflows
+	// proceed, but `brainrot` calls inside the agent will 401.
+	BrainrotToken string `json:"brainrot_token,omitempty"`
 }
 
 // PluginAttachment is the per-task projection of one row of agent_plugin
 // JOIN plugin_install JOIN plugin_version. Carries everything the daemon
-// needs to fetch + verify + overlay the plugin without further DB calls.
+// needs to fetch + verify + unpack the plugin without further DB calls.
 // PluginName is the manifest "name" (matches plugin.json), used as the
-// namespace prefix for skill / command / subagent disk paths.
+// log-line identifier and the key for task_context.md; it is NOT used as
+// a disk namespace anymore (plugins unpack as loose files in the workdir
+// .claude/ tree).
 type PluginAttachment struct {
 	PluginID       uuid.UUID       `json:"plugin_id"`
 	VersionID      uuid.UUID       `json:"version_id"`
@@ -94,7 +113,8 @@ type AgentSnapshot struct {
 	Commands     []CommandSpec     `json:"commands,omitempty"`
 	Subagents    []SubagentSpec    `json:"subagents,omitempty"`
 	// Hooks is the verbatim hooks.json blob (must decode to a JSON object).
-	// Daemon-side it is written to <plugin>/hooks/hooks.json without semantic
+	// Daemon-side it is written into <workdir>/.claude/settings.json under
+	// the "hooks" key (project-scope auto-discovery) without semantic
 	// validation — owner self-responsibility model (agent owner == runtime
 	// owner today, so any command in here runs on their own daemon host).
 	// A future PluginHub / cross-user install path will need a different
@@ -104,9 +124,8 @@ type AgentSnapshot struct {
 }
 
 // SkillSpec is a single agent-scoped skill bundle. The daemon materializes
-// each one as <isolated_home>/.brainrot-plugin/skills/<name>/SKILL.md
-// inside a per-(card, agent) plugin tree, which the CLI loads explicitly
-// via --plugin-dir under --bare mode (auto-discovery is off by design).
+// each one as <workdir>/.claude/skills/<name>/SKILL.md, where Claude Code's
+// standard project-scope auto-discovery picks it up at session start.
 type SkillSpec struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
@@ -114,8 +133,8 @@ type SkillSpec struct {
 }
 
 // CommandSpec is a single agent-scoped slash command. Materialized as
-// <plugin>/commands/<name>.md. Content is the full markdown including any
-// frontmatter (daemon does not parse it).
+// <workdir>/.claude/commands/<name>.md. Content is the full markdown
+// including any frontmatter (daemon does not parse it).
 type CommandSpec struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
@@ -123,8 +142,9 @@ type CommandSpec struct {
 }
 
 // SubagentSpec is a single agent-scoped subagent. Materialized as
-// <plugin>/agents/<name>.md. Content is the full markdown including the
-// frontmatter (model, tools, description) — daemon does not parse.
+// <workdir>/.claude/agents/<name>.md. Content is the full markdown
+// including the frontmatter (model, tools, description) — daemon does
+// not parse.
 type SubagentSpec struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`

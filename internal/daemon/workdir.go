@@ -160,8 +160,10 @@ func (d *Daemon) scanNewFiles(workdir string, before WorkdirSnapshot) ([]string,
 }
 
 // shouldSkipForArtifacts returns true for paths that are NOT user-produced
-// artifacts: per-run scratch (inputs/), Claude CLI private state (.claude_home/),
-// the workdir lock file, and any dotfile at the workdir root.
+// artifacts: per-run scratch (inputs/), Claude CLI staging (.claude/, the
+// daemon's per-run agent intrinsic + plugin overlay), and the workdir lock
+// file. Any other dotfile at the workdir root is also skipped as a
+// catch-all for CLI cache files we don't know about.
 //
 // Skipping happens at the directory level too — returning true for a directory
 // makes filepath.Walk skip its entire subtree (the caller checks
@@ -177,7 +179,7 @@ func shouldSkipForArtifacts(workdir, path string, info os.FileInfo) bool {
 	parts := strings.Split(rel, string(os.PathSeparator))
 	top := parts[0]
 	switch top {
-	case "inputs", ".claude_home", ".brainrot_lock":
+	case "inputs", ".claude", ".brainrot_lock":
 		return true
 	}
 	// Defense in depth: skip any dotfile at the workdir root that we haven't

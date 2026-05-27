@@ -84,9 +84,10 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 		SessionID:    t.SessionID,
 		TriggerText:  t.TriggerText,
 		History:      toBackendHistory(t.History),
-		AssetsDir:    assetsDir,
-		ArtifactsDir: artifactsDir,
-		Plugins:      cachedPlugins,
+		AssetsDir:     assetsDir,
+		ArtifactsDir:  artifactsDir,
+		Plugins:       cachedPlugins,
+		BrainrotToken: t.BrainrotToken,
 	}
 	b := d.BackendFactory(bt)
 

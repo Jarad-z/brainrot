@@ -378,8 +378,15 @@ GET  /api/v1/projects/{project_id}/tasks
 → 200 [TaskCard, ...]
 
 PATCH /api/v1/tasks/{task_id}
-{ "status": "open" | "in_progress" | "done" | "blocked" | "archived" }
+{
+  "status":  "open" | "in_progress" | "done" | "blocked" | "archived",  // optional
+  "title":   "<new title>",                                              // optional; rejected if empty after trim
+  "summary": "<new summary>"                                             // optional; "" is allowed (clears the field)
+}
 → 204
+// 三组字段都是可选；客户端只需要带要改的字段。status 与 title/summary
+// 可以同时下发：服务端会先应用 status 再应用 title/summary。
+// title/summary 走的 sqlc 是 UpdateTaskCardMeta，nil 字段保持原值。
 
 POST /api/v1/tasks/{task_id}/cancel-run
 → 204             // 取消该任务卡当前活跃的 run（若有）
@@ -803,7 +810,7 @@ Cookie: brainrot_session=...
 | `GET /projects/{id}/tasks` | 任意 ws 成员 | `403` | |
 | `POST /projects/{id}/assets` | `owner` / `editor` | `403` | upload |
 | `GET /projects/{id}/assets` | 任意 ws 成员 | `403` | |
-| `PATCH /tasks/{id}` (status) | `owner` / `editor` | `403` | |
+| `PATCH /tasks/{id}` (status / title / summary) | `owner` / `editor` | `403` | |
 | `POST /tasks/{id}/cancel-run` | `owner` / `editor` | `403` | |
 | `GET /tasks/{id}/messages` | 任意 ws 成员 | `403` | |
 | `POST /tasks/{id}/messages` | `owner` / `editor` | `403` | 触发 agent |

@@ -52,7 +52,8 @@ func main() {
 
 	q := dbgen.New(pool)
 	wsSvc := service.NewWorkspace(pool, q)
-	rtSvc := service.NewRuntime(pool, q).WithWorkspace(wsSvc)
+	authSvc := service.NewAuth(pool, q)
+	rtSvc := service.NewRuntime(pool, q).WithWorkspace(wsSvc).WithAuth(authSvc)
 	agSvc := service.NewAgent(pool, q, wsSvc)
 	pjSvc := service.NewProject(pool, q, wsSvc)
 	tkSvc := service.NewTask(pool, q, wsSvc, pjSvc).WithBus(bus)
@@ -71,7 +72,7 @@ func main() {
 
 	deps := Deps{
 		Pool:                pool,
-		Auth:                service.NewAuth(pool, q),
+		Auth:                authSvc,
 		Workspace:           wsSvc,
 		Runtime:             rtSvc,
 		Agent:               agSvc,
