@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/zhangtema/brainrot/internal/daemon/backend"
 )
@@ -46,19 +47,19 @@ func TestExecute_ResumeMatchesPriorSession(t *testing.T) {
 	defer cancel()
 
 	workdir := t.TempDir()
-
-	err = b.Execute(ctx, workdir, backend.Task{TriggerText: "Remember the number 42. Reply with one word."}, func(e backend.Event) {})
-	require.NoError(t, err)
-
-	firstSession := b.SessionID()
-	require.NotEmpty(t, firstSession, "first run must surface a session_id")
-	t.Logf("first run session_id=%s", firstSession)
+	sessionID := uuid.NewString()
 
 	err = b.Execute(ctx, workdir, backend.Task{
-		SessionID:   firstSession,
+		SessionID:   sessionID,
+		TriggerText: "Remember the number 42. Reply with one word.",
+	}, func(e backend.Event) {})
+	require.NoError(t, err)
+	t.Logf("first run session_id=%s", sessionID)
+
+	err = b.Execute(ctx, workdir, backend.Task{
+		SessionID:   sessionID,
 		TriggerText: "What number did I ask you to remember? Reply with one word.",
 	}, func(e backend.Event) {})
 	require.NoError(t, err)
-
-	t.Logf("second run session_id=%s (requested resume=%s)", b.SessionID(), firstSession)
+	t.Logf("second run session_id=%s (resumed)", sessionID)
 }

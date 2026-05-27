@@ -8,11 +8,15 @@ import (
 )
 
 // parseClaudeStreamLine inspects one line of claude --output-format stream-json output.
-// Returns the normalized Event, an optional session_id (set only on system init lines), or an error.
-func parseClaudeStreamLine(line []byte) (backend.Event, string, error) {
+// Returns the normalized Event or an error. We do NOT extract the stream's
+// session_id field: in stream-json mode that value is not the same as the
+// jsonl filename, which is what --resume needs (see commit history / the
+// session-id bug investigation). The daemon-passed --session-id is the
+// canonical id end-to-end.
+func parseClaudeStreamLine(line []byte) (backend.Event, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(line, &raw); err != nil {
-		return backend.Event{}, "", errors.New("claude: line is not JSON")
+		return backend.Event{}, errors.New("claude: line is not JSON")
 	}
 	var typ string
 	if t, ok := raw["type"]; ok {
@@ -20,23 +24,19 @@ func parseClaudeStreamLine(line []byte) (backend.Event, string, error) {
 	}
 	switch typ {
 	case "system":
-		var sys struct {
-			SessionID string `json:"session_id"`
-		}
-		_ = json.Unmarshal(line, &sys)
-		return backend.Event{Type: "system", Payload: append([]byte(nil), line...)}, sys.SessionID, nil
+		return backend.Event{Type: "system", Payload: append([]byte(nil), line...)}, nil
 
 	case "assistant":
-		return classifyAssistant(line), "", nil
+		return classifyAssistant(line), nil
 
 	case "user":
-		return classifyUser(line), "", nil
+		return classifyUser(line), nil
 
 	case "permission_request":
-		return backend.Event{Type: "permission_request", Payload: append([]byte(nil), line...)}, "", nil
+		return backend.Event{Type: "permission_request", Payload: append([]byte(nil), line...)}, nil
 
 	default:
-		return backend.Event{Type: typ, Payload: append([]byte(nil), line...)}, "", nil
+		return backend.Event{Type: typ, Payload: append([]byte(nil), line...)}, nil
 	}
 }
 

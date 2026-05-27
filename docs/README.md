@@ -25,7 +25,7 @@
 ### 架构和参考
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — 系统整体架构
 - [API.md](./API.md) — HTTP API 参考
-- [FRONTEND.md](./FRONTEND.md) — 前端说明
+- [../../frontend/docs/FRONTEND.md](../../frontend/docs/FRONTEND.md) — 前端说明（单一权威源，只在前端目录）
 - [backend&daemon_design-reference.md](./backend&daemon_design-reference.md) — 后端 + daemon 设计参考
 - [daemon_and_agent_spawn_design-reference.md](./daemon_and_agent_spawn_design-reference.md) — daemon 和 agent spawn 设计参考
 - [database_schema_design-reference.md](./database_schema_design-reference.md) — 数据库 schema 设计参考

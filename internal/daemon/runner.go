@@ -131,10 +131,10 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 		}
 	}
 
-	sessionID := ""
-	if sg, ok := b.(interface{ SessionID() string }); ok {
-		sessionID = sg.SessionID()
-	}
+	// session_id is server-assigned at enqueue time (see service.resumeSession)
+	// and passed to claude via --session-id; the daemon doesn't surface its own
+	// session id anymore. The Complete API still accepts the field for wire
+	// compatibility but the server ignores it (FinishRun uses COALESCE).
 	// Release the lock BEFORE notifying the server of completion. Otherwise
 	// the server can promote a queued run on the same (card, agent) and the
 	// daemon's next poll claims it before this handleTask returns — at which
@@ -143,7 +143,7 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 	lockReleased = true
 
 	log.Printf("handleTask: completing run=%s status=%s", t.RunID, status)
-	if err := d.Client.Complete(ctx, t.RunID, protocol.CompleteReq{Status: status, Error: errStr, SessionID: sessionID}); err != nil {
+	if err := d.Client.Complete(ctx, t.RunID, protocol.CompleteReq{Status: status, Error: errStr}); err != nil {
 		log.Printf("handleTask: complete API error run=%s: %v", t.RunID, err)
 	}
 }

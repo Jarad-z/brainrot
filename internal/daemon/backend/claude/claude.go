@@ -24,7 +24,6 @@ type Backend struct {
 
 	mu         sync.Mutex
 	stdin      io.WriteCloser
-	sessionID  string
 	stderrTail *StderrTail
 }
 
@@ -47,8 +46,29 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 	if task.Model != "" {
 		args = append(args, "--model", task.Model)
 	}
+	// Session id is server-assigned at enqueue time (see service.resumeSession).
+	// claude 2.1.150 rejects --session-id + --resume together unless
+	// --fork-session is also passed ("Error: --session-id can only be used with
+	// --continue or --resume if --fork-session is also specified"). So pass
+	// EITHER --session-id (first run, name the jsonl <UUID>.jsonl) OR --resume
+	// (subsequent run, continue from <UUID>.jsonl) — never both. We decide by
+	// stat'ing the jsonl. Path follows claude's own convention:
+	// $HOME/.claude/projects/<encoded-cwd>/<UUID>.jsonl where encoded-cwd =
+	// the spawn cwd with every non-alphanumeric char replaced by '-' (verified
+	// empirically on claude 2.1.150).
+	isResume := false
 	if task.SessionID != "" {
-		args = append(args, "--resume", task.SessionID)
+		jsonlPath := filepath.Join(
+			workdir, ".claude_home", ".claude", "projects",
+			encodeClaudeCwd(workdir),
+			task.SessionID+".jsonl",
+		)
+		if _, statErr := os.Stat(jsonlPath); statErr == nil {
+			args = append(args, "--resume", task.SessionID)
+			isResume = true
+		} else {
+			args = append(args, "--session-id", task.SessionID)
+		}
 	}
 	// Path A (see docs/approval-path-a-and-b.md): brainrot spawns claude with
 	// bypassPermissions by default so agents can actually write files. The
@@ -163,30 +183,19 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 		}()
 		writeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		_ = writeStreamJSONInput(writeCtx, stdin, task)
+		_ = writeStreamJSONInput(writeCtx, stdin, task, isResume)
 	}()
 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 1<<20), 16<<20)
-	loggedResume := false
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		if len(line) == 0 {
 			continue
 		}
-		ev, sess, err := parseClaudeStreamLine(line)
+		ev, err := parseClaudeStreamLine(line)
 		if err != nil {
 			continue
-		}
-		if sess != "" {
-			if !loggedResume {
-				log.Printf("claude session: requested_resume=%q actual_session=%q match=%v",
-					task.SessionID, sess, task.SessionID != "" && task.SessionID == sess)
-				loggedResume = true
-			}
-			c.mu.Lock()
-			c.sessionID = sess
-			c.mu.Unlock()
 		}
 		onEvent(ev)
 	}
@@ -225,14 +234,8 @@ func (c *Backend) WriteApproval(approvalID string, decision backend.ApprovalDeci
 	_, _ = c.stdin.Write(b)
 }
 
-func (c *Backend) SessionID() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.sessionID
-}
-
-func writeStreamJSONInput(ctx context.Context, w io.Writer, task backend.Task) error {
-	prompt := buildPrompt(task)
+func writeStreamJSONInput(ctx context.Context, w io.Writer, task backend.Task, isResume bool) error {
+	prompt := buildPrompt(task, isResume)
 	msg := map[string]any{
 		"type": "user",
 		"message": map[string]any{
@@ -255,7 +258,7 @@ func writeStreamJSONInput(ctx context.Context, w io.Writer, task backend.Task) e
 	}
 }
 
-func buildPrompt(task backend.Task) string {
+func buildPrompt(task backend.Task, isResume bool) string {
 	out := ""
 	if task.Instructions != "" {
 		out += "# System instructions\n" + task.Instructions + "\n\n"
@@ -282,10 +285,12 @@ func buildPrompt(task backend.Task) string {
 		out += "Each subdirectory <cardShort>-<title>/ contains one card's outputs.\n"
 		out += "Use LS or Glob to discover; treat as read-only project memory.\n\n"
 	}
-	// History is only included for fresh sessions. When resuming
-	// (SessionID != ""), the Claude CLI rehydrates the conversation
-	// from local jsonl, so re-sending history would duplicate context.
-	if task.SessionID == "" && len(task.History) > 0 {
+	// History is only included for fresh sessions. When resuming (jsonl exists
+	// locally and --resume was passed), the Claude CLI rehydrates the
+	// conversation from local jsonl, so re-sending history would duplicate
+	// context. task.SessionID is now always set at enqueue time, so we can't
+	// use it as the freshness signal — use the daemon's stat result instead.
+	if !isResume && len(task.History) > 0 {
 		out += "# Recent history\n"
 		for _, h := range task.History {
 			out += "[" + h.Role + "] " + h.Content + "\n"
@@ -294,6 +299,25 @@ func buildPrompt(task backend.Task) string {
 	}
 	out += "# Current request\n" + task.TriggerText + "\n"
 	return out
+}
+
+// encodeClaudeCwd matches the Claude CLI's encoding for the per-cwd jsonl
+// directory: every byte that is not [A-Za-z0-9] becomes '-'. Verified
+// empirically on claude 2.1.150 against absolute Windows paths like
+// "D:\tmp\foo" → "D--tmp-foo" and paths containing underscores like
+// "ws_card" → "ws-card" (underscore is non-alphanumeric in this encoding).
+func encodeClaudeCwd(path string) string {
+	b := make([]byte, len(path))
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		switch {
+		case c >= '0' && c <= '9', c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z':
+			b[i] = c
+		default:
+			b[i] = '-'
+		}
+	}
+	return string(b)
 }
 
 func mergeEnv(base []string, custom map[string]string) []string {

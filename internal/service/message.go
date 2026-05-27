@@ -183,17 +183,21 @@ func (s *Message) AppendUser(ctx context.Context, caller, cardID uuid.UUID, text
 	return msg, runs, nil
 }
 
-// resumeSession finds the most recent completed run's session_id for the
-// same (card, agent) so the next run can resume the agent's chain-of-thought.
+// resumeSession returns the session_id that the next enqueue for (card, agent)
+// should carry. If a prior run on this (card, agent) already has one, reuse it
+// so the daemon can --resume the same claude jsonl. Otherwise mint a fresh
+// UUID up front: the daemon will pass it as --session-id to claude, which
+// makes the resulting jsonl filename equal to this UUID and lets subsequent
+// runs resume deterministically. We never trust daemon-reported session ids
+// (stream-json's session_id field is undocumented and not the jsonl filename).
 func resumeSession(ctx context.Context, q *dbgen.Queries, cardID, agentID uuid.UUID) pgtype.Text {
 	rows, err := q.ListRunsByCard(ctx, cardID)
-	if err != nil {
-		return pgtype.Text{}
-	}
-	for _, r := range rows {
-		if r.AgentID == agentID && r.Status == "done" && r.SessionID.Valid && r.SessionID.String != "" {
-			return r.SessionID
+	if err == nil {
+		for _, r := range rows {
+			if r.AgentID == agentID && r.SessionID.Valid && r.SessionID.String != "" {
+				return r.SessionID
+			}
 		}
 	}
-	return pgtype.Text{}
+	return pgtype.Text{String: uuid.NewString(), Valid: true}
 }

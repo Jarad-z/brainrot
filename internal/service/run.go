@@ -87,12 +87,14 @@ func (s *Run) Complete(ctx context.Context, runID uuid.UUID, status, errStr, ses
 	if errStr != "" {
 		errText = pgtype.Text{String: errStr, Valid: true}
 	}
-	sessText := pgtype.Text{}
-	if sessionID != "" {
-		sessText = pgtype.Text{String: sessionID, Valid: true}
-	}
+	// session_id is set authoritatively at enqueue time and we pass it to claude
+	// via --session-id. The daemon-reported sessionID arg is ignored here:
+	// stream-json's first-line session_id field is not the same as the jsonl
+	// filename and trusting it caused the "No conversation found" resume bug.
+	// FinishRun's COALESCE leaves the existing column untouched on NULL.
+	_ = sessionID
 	if err := s.q.FinishRun(ctx, dbgen.FinishRunParams{
-		ID: runID, Status: status, Error: errText, SessionID: sessText,
+		ID: runID, Status: status, Error: errText, SessionID: pgtype.Text{},
 	}); err != nil {
 		return err
 	}

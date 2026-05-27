@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/zhangtema/brainrot/internal/daemon/backend"
 )
@@ -79,20 +80,22 @@ func TestExecute_RealCLI_StaleSkillRemovedOnNextRun(t *testing.T) {
 
 	workdir := t.TempDir()
 	first := loadSuperpowersSkill(t, "brainstorming")
+	sessionID := uuid.NewString()
 
 	// Run 1: brainstorming present.
 	err = b.Execute(ctx, workdir, backend.Task{
 		AgentHandle: "smoke-agent",
+		SessionID:   sessionID,
 		Skills:      []backend.SkillSpec{first},
 		TriggerText: "Say hi.",
 	}, func(e backend.Event) {})
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(workdir, ".claude_home", ".brainrot-plugin", "skills", "brainstorming", "SKILL.md"))
 
-	// Run 2: same workdir, skills=nil. The whole .brainrot-plugin tree must vanish.
+	// Run 2: same workdir, same session, skills=nil. The whole .brainrot-plugin tree must vanish.
 	err = b.Execute(ctx, workdir, backend.Task{
 		AgentHandle: "smoke-agent",
-		SessionID:   b.SessionID(),
+		SessionID:   sessionID,
 		TriggerText: "Say bye.",
 	}, func(e backend.Event) {})
 	require.NoError(t, err)

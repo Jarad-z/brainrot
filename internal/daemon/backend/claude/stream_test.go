@@ -25,15 +25,14 @@ func readLines(t *testing.T, name string) [][]byte {
 	return lines
 }
 
-func TestParseLine_System_ExtractsSessionID(t *testing.T) {
-	ev, sess, err := parseClaudeStreamLine(readLines(t, "system.jsonl")[0])
+func TestParseLine_System(t *testing.T) {
+	ev, err := parseClaudeStreamLine(readLines(t, "system.jsonl")[0])
 	require.NoError(t, err)
 	require.Equal(t, "system", ev.Type)
-	require.Equal(t, "sess_abc123", sess)
 }
 
 func TestParseLine_AssistantText(t *testing.T) {
-	ev, _, err := parseClaudeStreamLine(readLines(t, "assistant_text.jsonl")[0])
+	ev, err := parseClaudeStreamLine(readLines(t, "assistant_text.jsonl")[0])
 	require.NoError(t, err)
 	require.Equal(t, "assistant_text", ev.Type)
 	var p struct {
@@ -44,19 +43,19 @@ func TestParseLine_AssistantText(t *testing.T) {
 }
 
 func TestParseLine_ToolUse(t *testing.T) {
-	ev, _, err := parseClaudeStreamLine(readLines(t, "tool_use.jsonl")[0])
+	ev, err := parseClaudeStreamLine(readLines(t, "tool_use.jsonl")[0])
 	require.NoError(t, err)
 	require.Equal(t, "tool_use", ev.Type)
 }
 
 func TestParseLine_ToolResult(t *testing.T) {
-	ev, _, err := parseClaudeStreamLine(readLines(t, "tool_result.jsonl")[0])
+	ev, err := parseClaudeStreamLine(readLines(t, "tool_result.jsonl")[0])
 	require.NoError(t, err)
 	require.Equal(t, "tool_result", ev.Type)
 }
 
 func TestParseLine_PermissionRequest(t *testing.T) {
-	ev, _, err := parseClaudeStreamLine(readLines(t, "permission_request.jsonl")[0])
+	ev, err := parseClaudeStreamLine(readLines(t, "permission_request.jsonl")[0])
 	require.NoError(t, err)
 	require.Equal(t, "permission_request", ev.Type)
 	var p struct {
@@ -70,18 +69,18 @@ func TestParseLine_PermissionRequest(t *testing.T) {
 }
 
 func TestParseLine_Thinking(t *testing.T) {
-	ev, _, err := parseClaudeStreamLine(readLines(t, "thinking.jsonl")[0])
+	ev, err := parseClaudeStreamLine(readLines(t, "thinking.jsonl")[0])
 	require.NoError(t, err)
 	require.Equal(t, "thinking", ev.Type)
 }
 
 func TestParseLine_MalformedReturnsError(t *testing.T) {
-	_, _, err := parseClaudeStreamLine([]byte("not json"))
+	_, err := parseClaudeStreamLine([]byte("not json"))
 	require.Error(t, err)
 }
 
 func TestParseLine_UnknownTypePassesThroughAsRaw(t *testing.T) {
-	ev, _, err := parseClaudeStreamLine([]byte(`{"type":"weird","x":1}`))
+	ev, err := parseClaudeStreamLine([]byte(`{"type":"weird","x":1}`))
 	require.NoError(t, err)
 	require.Equal(t, "weird", ev.Type)
 }

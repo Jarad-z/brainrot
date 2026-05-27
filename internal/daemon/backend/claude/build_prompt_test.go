@@ -16,12 +16,12 @@ func TestBuildPrompt_OmitsHistoryWhenResuming(t *testing.T) {
 		},
 		TriggerText: "new request",
 	}
-	got := buildPrompt(task)
+	got := buildPrompt(task, true)
 	if strings.Contains(got, "Recent history") {
-		t.Fatalf("history block must be omitted when SessionID is set; got:\n%s", got)
+		t.Fatalf("history block must be omitted when resuming; got:\n%s", got)
 	}
 	if strings.Contains(got, "earlier turn") {
-		t.Fatalf("history content must not appear when SessionID is set; got:\n%s", got)
+		t.Fatalf("history content must not appear when resuming; got:\n%s", got)
 	}
 	if !strings.Contains(got, "be helpful") {
 		t.Fatalf("instructions must still appear; got:\n%s", got)
@@ -39,11 +39,11 @@ func TestBuildPrompt_IncludesHistoryWhenFreshSession(t *testing.T) {
 		},
 		TriggerText: "now",
 	}
-	got := buildPrompt(task)
+	got := buildPrompt(task, false)
 	if !strings.Contains(got, "Recent history") {
-		t.Fatalf("history block must appear when no SessionID; got:\n%s", got)
+		t.Fatalf("history block must appear on fresh session; got:\n%s", got)
 	}
 	if !strings.Contains(got, "first message") {
-		t.Fatalf("history content must appear when no SessionID; got:\n%s", got)
+		t.Fatalf("history content must appear on fresh session; got:\n%s", got)
 	}
 }
