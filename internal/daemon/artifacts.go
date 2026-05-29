@@ -27,9 +27,36 @@ import (
 // <cardShort> if the sanitized title is empty). <filename> retains any
 // workdir-relative subpath the agent wrote (e.g. "src/foo.go" stays).
 //
+// This pool is a separate tree from the agents' live cwds
+// (<WorkdirRoot>/_projects/<projectID>/cards/<cardShort>/ — see prepareWorkdir).
+// The pool is a read-only CACHE exposed to the agent via --add-dir so a card
+// can see the outputs of every other card in the project (and its own prior
+// outputs). The agent's actual outputs are written to its cwd and uploaded by
+// scanNewFiles; reconcile never touches the cwd tree.
+//
+// Active-card protection (the data-loss guard): a card that is CURRENTLY
+// running on this daemon (in d.activeCards) is a live working copy. Its pooled
+// files may be FRESH outputs the agent just produced but hasn't uploaded yet,
+// so the manifest (a server snapshot) won't list them. We therefore SKIP THE
+// DELETE/PRUNE pass for active cards — but we do NOT skip the download pass:
+// downloads are additive and idempotent, and they are exactly what lets a card
+// re-homed to a NEW daemon (no local pooled copy) fetch its own prior outputs.
+// Deletes are the only data-loss vector; downloads are always safe.
+//
+// Note the asymmetry: a sibling card B that just FINISHED on this daemon but
+// hasn't uploaded yet is no longer in activeCards, so reconcile WILL prune B's
+// not-yet-in-manifest pooled files. That's correct — B's real outputs live in
+// B's cwd (cards/<B8>/) and were uploaded by scanNewFiles before B left
+// activeCards; the pool is just a cache that re-aligns to server truth.
+//
 // Concurrency: per-project lock acquired on the artifacts directory using
-// the same flock-based helper as the assets pool. Two reconciles for the
-// same project on different cards will serialize.
+// the same flock-based helper as the per-card cwd lock. The lock target here
+// (the artifacts root) is intentionally DISJOINT from prepareWorkdir's
+// per-card lock (cards/<cardShort>/): the lock registry in workdir_{unix,
+// windows}.go is a process-global, NON-re-entrant map keyed by path, so these
+// two lock sites must never share a path or they would clobber each other's
+// registry entry. Two reconciles for the same project on different cards
+// serialize on this root lock.
 //
 // Failures are non-fatal at the call site: the caller logs and continues
 // with whatever made it onto disk. Partial state is fine; the next claim
@@ -63,10 +90,35 @@ func (d *Daemon) reconcileProjectArtifacts(
 		want[dir][ar.Filename] = ar
 	}
 
+	// activePrefixes is the set of <card8> prefixes for cards this daemon is
+	// currently running. We match pooled dir names against these to skip the
+	// delete pass for live working copies. We match by prefix (not by a
+	// manifest-derived dirName→UUID map) on purpose: an active card may have
+	// ZERO manifest entries — that is precisely the "fresh outputs not yet
+	// uploaded" case D2 must protect — so the manifest cannot be the source of
+	// the dir→UUID mapping. Prefix collision (two cards sharing the first 8
+	// hex) only ever OVER-protects a cache dir (one skipped prune, self-heals
+	// next reconcile); it never causes data loss.
+	activePrefixes := map[string]struct{}{}
+	d.activeCards.Range(func(k, _ any) bool {
+		if id, ok := k.(uuid.UUID); ok {
+			activePrefixes[id.String()[:8]] = struct{}{}
+		}
+		return true
+	})
+	isActiveDir := func(name string) bool {
+		if len(name) < 8 {
+			return false
+		}
+		_, ok := activePrefixes[name[:8]]
+		return ok
+	}
+
 	// Pass 1: walk every per-card subdirectory and delete files that
 	// either (a) aren't in the manifest at all (card excluded the
 	// artifact, or the card was deleted) or (b) have a stale sha256
-	// (artifact replaced in a later run).
+	// (artifact replaced in a later run). Active cards are skipped here
+	// (see the active-card protection note above).
 	entries, err := os.ReadDir(artifactsDir)
 	if err != nil {
 		return "", fmt.Errorf("read project artifacts: %w", err)
@@ -79,6 +131,23 @@ func (d *Daemon) reconcileProjectArtifacts(
 		if !e.IsDir() {
 			// Stray file at root — shouldn't happen; remove.
 			_ = os.Remove(filepath.Join(artifactsDir, name))
+			continue
+		}
+		// Skip deletes for a card currently running on this daemon: its
+		// pooled files may be fresh, not-yet-uploaded outputs. We still let
+		// pass 2 download anything missing (so a re-homed card can fetch its
+		// own prior outputs), but drop already-current entries from `want`
+		// here so pass 2 does not redundantly re-download files we hold.
+		if isActiveDir(name) {
+			cardWant := want[name]
+			for fn := range cardWant {
+				abs := filepath.Join(artifactsDir, name, filepath.FromSlash(fn))
+				if got := readSidecar(filepath.Dir(abs), filepath.Base(abs)); got != "" {
+					if got == cardWant[fn].Sha256 {
+						delete(cardWant, fn)
+					}
+				}
+			}
 			continue
 		}
 		cardDir := filepath.Join(artifactsDir, name)

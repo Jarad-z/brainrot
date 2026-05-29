@@ -20,6 +20,16 @@ type Daemon struct {
 
 	sem  chan struct{}
 	runs sync.Map // run_id -> *Run
+	// activeCards is the set of task_card IDs this daemon is CURRENTLY running
+	// (an agent process is actively writing the card's cwd). Keyed by
+	// uuid.UUID, value struct{}. handleTask Stores on entry and Deletes on
+	// exit. reconcileProjectArtifacts consults it to decide whether a pooled
+	// card dir is a live working copy whose just-produced (not-yet-uploaded)
+	// files must NOT be pruned. It is deliberately a runtime set, not a disk
+	// trace: a card can drift between daemons, and a disk heuristic would
+	// wrongly pin a drifted card as "mine forever" and never re-align it to a
+	// newer version produced elsewhere. See reconcileProjectArtifacts.
+	activeCards sync.Map // uuid.UUID -> struct{}
 }
 
 type Run struct {
@@ -61,6 +71,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if err := d.Client.Heartbeat(ctx, reason == "", 0, &cap, reason); err != nil {
 		log.Printf("initial heartbeat: %v", err)
 	}
+	// One-time removal of pre-refactor workdir residue (no-op after the first
+	// run per root, guarded by a sentinel). Done synchronously before the GC
+	// loop so a single startup leaves the tree in the current layout only.
+	d.cleanupLegacyLayout()
 	go d.replayDeadLetter(ctx)
 	go d.heartbeatLoop(ctx)
 	go d.pollLoop(ctx)

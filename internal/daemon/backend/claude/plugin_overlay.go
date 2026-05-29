@@ -426,6 +426,55 @@ func mergeJSONArrays(a, b json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(merged)
 }
 
+// writeProjectClaudeMD writes <workdir>/CLAUDE.md describing the directory
+// conventions for the agent. claude auto-loads a CLAUDE.md at the cwd root in
+// headless (-p) mode without requiring trust acceptance, so this is the
+// daemon's channel for telling the agent how its working directory is laid
+// out — replacing the old approach of injecting the same text into the prompt
+// on every turn (which re-sent it even when resuming).
+//
+// The static conventions (inputs/, outputs/) are always written. The Assets /
+// cross-card Artifacts pool paths live OUTSIDE cwd and are reachable by the
+// agent only because the daemon passes them via --add-dir; we surface their
+// paths here so the agent knows where to look (claude does NOT auto-load a
+// CLAUDE.md from an --add-dir'd directory, so the path must be named here).
+//
+// shouldSkipForArtifacts (daemon package) excludes this root CLAUDE.md from
+// artifact upload — it is daemon scaffolding, not agent output.
+func writeProjectClaudeMD(workdir string, task backend.Task) error {
+	var b strings.Builder
+	b.WriteString(`# Working directory conventions
+
+This file is written by the brainrot daemon. It describes how your working
+directory is organized.
+
+- ` + "`inputs/`" + ` — assets provided for THIS run (downloaded by the daemon).
+  Treat as read-only; it is wiped and refilled at the start of every run, so
+  do not store anything here you want to keep.
+- ` + "`outputs/`" + ` — write your results here. Files you write anywhere in
+  this working directory (root or subdirectories) are persisted and uploaded
+  as this card's outputs after the run; ` + "`outputs/`" + ` is the conventional
+  place to put them.
+- Files persist across runs of this card (except ` + "`inputs/`" + `), so you
+  can build on what a previous run on this card produced.
+- Ignore dot-directories (e.g. ` + "`.claude/`, `.agent_context/`" + `) and this
+  ` + "`CLAUDE.md`" + ` — they are daemon/CLI scaffolding, not your output.
+`)
+	if task.AssetsDir != "" {
+		b.WriteString("\n## Project assets\n\n")
+		b.WriteString("Read-only reference files for this project are available at:\n\n")
+		b.WriteString("    " + task.AssetsDir + "\n\n")
+		b.WriteString("Use LS or Glob to discover what's there.\n")
+	}
+	if task.ArtifactsDir != "" {
+		b.WriteString("\n## Cross-card artifacts\n\n")
+		b.WriteString("Outputs from this project's other task cards (and your own card's\nprior runs) are mirrored read-only at:\n\n")
+		b.WriteString("    " + task.ArtifactsDir + "\n\n")
+		b.WriteString("Each subdirectory there is one card's outputs. Treat as project memory.\n")
+	}
+	return os.WriteFile(filepath.Join(workdir, "CLAUDE.md"), []byte(b.String()), 0o644)
+}
+
 // writeTaskContext writes <workdir>/.agent_context/task_context.md so the
 // agent always has a stable on-disk source of truth for the current task
 // identifiers and the list of overlaid plugins.

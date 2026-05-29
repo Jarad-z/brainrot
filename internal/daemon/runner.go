@@ -16,12 +16,23 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 	d.runs.Store(t.RunID, run)
 	defer d.runs.Delete(t.RunID)
 
-	wd, err := d.prepareWorkdir(ctx, t.RunID, t.WorkspaceID, t.TaskCardID, t.AgentSnapshot.ID)
+	wd, err := d.prepareWorkdir(ctx, t.RunID, t.WorkspaceID, t.ProjectID, t.TaskCardID, t.AgentSnapshot.ID)
 	if err != nil {
 		log.Printf("handleTask: prepareWorkdir run=%s: %v", t.RunID, err)
 		_ = d.Client.Complete(ctx, t.RunID, protocol.CompleteReq{Status: "failed", Error: err.Error()})
 		return
 	}
+	// Mark this card active for the duration of the run so
+	// reconcileProjectArtifacts (called below, and by any concurrent run on a
+	// SIBLING card) does not prune this card's pooled artifacts — they may be
+	// fresh outputs the agent produces during this run but hasn't uploaded
+	// yet. Stored AFTER prepareWorkdir succeeds and BEFORE the reconciles, so
+	// the about-to-run card is already protected when its own reconcile runs.
+	// Deleted on return so a later reconcile can re-align the card to a newer
+	// version produced on another daemon. See Daemon.activeCards.
+	d.activeCards.Store(t.TaskCardID, struct{}{})
+	defer d.activeCards.Delete(t.TaskCardID)
+
 	// The lock is normally released explicitly just before Complete() so the
 	// server can promote a queued run on the same (card, agent) immediately
 	// without colliding with this run's still-held lock. This deferred release

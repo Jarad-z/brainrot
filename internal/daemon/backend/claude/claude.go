@@ -121,6 +121,15 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 		log.Printf("writeTaskContext: %v", err)
 	}
 
+	// Write the workdir-root CLAUDE.md describing the directory conventions
+	// (inputs/, outputs/, assets/artifacts paths). claude auto-loads it in -p
+	// mode. Outside .claude/ so the wipe-on-stage doesn't touch it; excluded
+	// from artifact upload by shouldSkipForArtifacts.
+	if err := writeProjectClaudeMD(workdir, task); err != nil {
+		// Non-fatal: agent can still run, just without the conventions file.
+		log.Printf("writeProjectClaudeMD: %v", err)
+	}
+
 	cmd := exec.CommandContext(ctx, c.BinaryPath, args...)
 	cmd.Dir = workdir
 	// No HOME isolation: subprocess inherits operator env so ~/.claude
@@ -313,28 +322,13 @@ func buildPrompt(task backend.Task, isResume bool) string {
 	if task.Instructions != "" {
 		out += "# System instructions\n" + task.Instructions + "\n\n"
 	}
-	// Tell the agent where the per-project reference files live. We list
-	// only the path, not the filenames — the agent can LS / Glob when it
-	// actually needs to look something up, keeping the prompt length stable
-	// as the asset pool grows.
-	if task.AssetsDir != "" {
-		out += "# Project assets\n"
-		out += "Reference files for this project are available at:\n"
-		out += task.AssetsDir + "\n"
-		out += "Use LS or Glob to discover what's there. Treat the directory as read-only.\n\n"
-	}
-	// Cross-card artifact pool: this project's other task cards' outputs.
-	// Each subdirectory <cardShort>-<title>/ corresponds to one card.
-	// This card's OWN outputs are also mirrored here (so the agent can
-	// refer to its own previous runs in a uniform way alongside sibling
-	// cards). Read-only; treat as project memory.
-	if task.ArtifactsDir != "" {
-		out += "# Cross-card artifacts\n"
-		out += "Outputs from this project's task cards (including your own card's prior runs) are at:\n"
-		out += task.ArtifactsDir + "\n"
-		out += "Each subdirectory <cardShort>-<title>/ contains one card's outputs.\n"
-		out += "Use LS or Glob to discover; treat as read-only project memory.\n\n"
-	}
+	// NOTE: the per-project assets dir and cross-card artifacts dir paths used
+	// to be injected here. They now live in the workdir-root CLAUDE.md
+	// (writeProjectClaudeMD), which claude auto-loads in -p mode — so the
+	// agent gets them once via CLAUDE.md instead of re-sent in the prompt on
+	// every turn. Do not re-add them here, or the agent receives the paths
+	// twice.
+	//
 	// History is only included for fresh sessions. When resuming (jsonl exists
 	// locally and --resume was passed), the Claude CLI rehydrates the
 	// conversation from local jsonl, so re-sending history would duplicate
