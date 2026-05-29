@@ -1,5 +1,27 @@
 # Daemon workdir 布局：单 ws 时代 → marketplace 时代
 
+> ⚠️ **已被取代（commit `8aacecc`，card 级共享 cwd 重构）。** 本文以下描述的
+> `<wsShort>_<cardShort>/<agentShort>/workdir/` 布局、`.claude_home/` 隔离 HOME、
+> `.brainrot-plugin/ --plugin-dir` 加载机制都是**历史**，已不再是当前行为。
+>
+> **当前布局（速查）：**
+> ```
+> <WorkdirRoot>/_projects/<projectID>/cards/<cardShort>/   ← card 级，同卡所有 agent 共享
+>     ├── inputs/                       （每次 run 清空）
+>     ├── .claude/skills|commands|agents/  （loose files，claude 启动自动发现，无 --plugin-dir）
+>     ├── CLAUDE.md                     （daemon 写的目录约定，不上传为 artifact）
+>     └── ...（agent 产出，跨 run、跨 agent 保留）
+> <WorkdirRoot>/_projects/<projectID>/assets/       （只读项目素材池）
+> <WorkdirRoot>/_projects/<projectID>/artifacts/<cardShort>-<title>/  （只读跨卡产物池，--add-dir 暴露）
+> ```
+> 要点：① 路径按 projectID + cardShort，不再含 ws 前缀（daemon 本身就 per-workspace）；
+> ② 同一张卡的所有 agent **共享一个 cwd**，跨 agent 的 `--resume` 隔离由 claude 自己的
+> per-session-id jsonl 提供，不再靠 per-agent 目录；③ 不再有隔离 HOME（操作者真 `~/.claude`
+> 直接继承）；④ 老 session jsonl 不迁移（硬切），升级后每张卡首跑开新 session。
+> 代码见 `internal/daemon/workdir.go` 的 `prepareWorkdir`、`artifacts.go`、`workdir_gc.go`。
+>
+> 以下原文保留作为**历史记录** —— 它解释了旧布局以及那次 `--resume` 事故的来龙去脉。
+
 > 解释 daemon 把每个 task run 跑在哪个目录、为什么改了路径前缀、跑别人 marketplace 上的 agent 时具体在哪台机器上的哪个目录工作。
 >
 > 写本文的直接动因是一次"@agent 不回我"的事故：跑了几天的 task card 一夜之间 `--resume` 失败 ——

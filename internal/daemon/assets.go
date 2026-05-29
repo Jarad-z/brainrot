@@ -21,9 +21,10 @@ import (
 //
 // Layout: <WorkdirRoot>/_projects/<projectID>/assets/<filename>, with a
 // sidecar <filename>.sha256 storing the expected hex digest so subsequent
-// reconciles can detect drift without rehashing every file. The leading
-// underscore on _projects ensures workdir_gc.go's two-level scan (which
-// assumes <wsShort>_<cardShort>/<agentShort>) skips this directory.
+// reconciles can detect drift without rehashing every file. This dir lives
+// alongside the card cwds under _projects/<projectID>/; workdir_gc.go's
+// gcCardCwds only reclaims _projects/<pid>/cards/* and never touches the
+// assets/ or artifacts/ sibling pools.
 //
 // Concurrency: same project can be touched by multiple runs in parallel
 // (different cards / agents on the same daemon). We hold the per-project
