@@ -101,7 +101,7 @@ func MakeRuntime(t *testing.T, ctx context.Context, pool *pgxpool.Pool, wsID, us
 	var id uuid.UUID
 	err := pool.QueryRow(ctx, `
 		INSERT INTO agent_runtime (workspace_id, user_id, name, host, os, arch, secret_hash, capacity)
-		VALUES ($1, $2, $3, 'test-host', 'linux', 'amd64', 'x', 4)
+		VALUES ($1, $2, $3, 'test-host', 'linux', 'amd64', 'x', 8)
 		RETURNING id`,
 		wsID, userID, name,
 	).Scan(&id)

@@ -156,7 +156,7 @@ func (s *Runtime) Register(ctx context.Context, installToken, host, osName, arch
 		Os:          textOrNull(osName),
 		Arch:        textOrNull(arch),
 		SecretHash:  hash,
-		Capacity:    4,
+		Capacity:    8,
 	})
 	if err != nil {
 		return dbgen.AgentRuntime{}, "", err

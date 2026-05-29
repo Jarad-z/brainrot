@@ -73,12 +73,12 @@ func TestRuntime_HeartbeatUpdatesOnlineAndCapacity(t *testing.T) {
 	got, err := rt.Get(ctx, r.ID)
 	require.NoError(t, err)
 	require.True(t, got.Online)
-	require.Equal(t, int32(4), got.Capacity) // unchanged
+	require.Equal(t, int32(8), got.Capacity) // unchanged (registration default)
 
-	newCap := int32(8)
+	newCap := int32(16)
 	require.NoError(t, rt.Heartbeat(ctx, r.ID, true, &newCap))
 	got, _ = rt.Get(ctx, r.ID)
-	require.Equal(t, int32(8), got.Capacity)
+	require.Equal(t, int32(16), got.Capacity)
 }
 
 func TestRuntime_SetOnline_FlipsImmediately(t *testing.T) {

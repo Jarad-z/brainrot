@@ -6,7 +6,7 @@ CREATE TABLE agent_runtime (
     os              TEXT,
     arch            TEXT,
     secret_hash     TEXT NOT NULL,
-    capacity        INT NOT NULL DEFAULT 4,
+    capacity        INT NOT NULL DEFAULT 8,
     revoked         BOOLEAN NOT NULL DEFAULT false,
     online          BOOLEAN NOT NULL DEFAULT false,
     last_heartbeat  TIMESTAMPTZ,

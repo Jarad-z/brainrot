@@ -76,7 +76,7 @@ BEGIN
                  online, last_heartbeat)
             VALUES
                 (ws1_id, 'qa-daemon-01', 'qa-dev-mac', 'darwin', 'arm64',
-                 'deadbeef-not-a-real-hash', 4, true, now())
+                 'deadbeef-not-a-real-hash', 8, true, now())
             RETURNING id INTO rt1_id;
         END IF;
 

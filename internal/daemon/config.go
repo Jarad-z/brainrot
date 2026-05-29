@@ -25,7 +25,7 @@ type Config struct {
 func DefaultConfig() Config {
 	home, _ := os.UserHomeDir()
 	return Config{
-		Capacity:          4,
+		Capacity:          8,
 		WorkdirRoot:       filepath.Join(home, ".brainrot", "workspaces"),
 		PollInterval:      3 * time.Second,
 		HeartbeatInterval: 15 * time.Second,

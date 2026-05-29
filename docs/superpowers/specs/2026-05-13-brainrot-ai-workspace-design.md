@@ -292,7 +292,7 @@ CREATE TABLE agent_runtime (
     os              TEXT,                           -- darwin/linux/windows
     arch            TEXT,                           -- arm64/amd64
     secret_hash     TEXT NOT NULL,                  -- bcrypt(runtime_secret)
-    capacity        INT NOT NULL DEFAULT 4,
+    capacity        INT NOT NULL DEFAULT 8,
     revoked         BOOLEAN NOT NULL DEFAULT false, -- 用户主动吊销
     online          BOOLEAN NOT NULL DEFAULT false,
     last_heartbeat  TIMESTAMPTZ,
@@ -715,7 +715,7 @@ type Run struct {
 server_url: https://brainrot.example.com
 runtime_id:     <由 register 填充>
 runtime_secret: <由 register 填充>
-capacity: 4                    # 与 agent_runtime.capacity 同步: register 时上报, 之后改 yaml 后下次心跳上报新值
+capacity: 8                    # 与 agent_runtime.capacity 同步: register 时上报, 之后改 yaml 后下次心跳上报新值
 workdir_root: ~/.brainrot/workspaces
 poll_interval: 3s
 heartbeat_interval: 15s
