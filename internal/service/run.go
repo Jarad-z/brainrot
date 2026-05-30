@@ -155,6 +155,11 @@ func (s *Run) promoteQueued(ctx context.Context, run dbgen.AgentTaskQueue) {
 		if ag.WorkspaceID != run.WorkspaceID {
 			continue
 		}
+		// Unbound agent (runtime_id IS NULL) has no daemon to run it — it can
+		// never be claimed off the queue, so don't pick it for promotion.
+		if ag.RuntimeID == nil {
+			continue
+		}
 		pickedID, pickedAgent, found = agID, ag, true
 		break
 	}
@@ -167,10 +172,12 @@ func (s *Run) promoteQueued(ctx context.Context, run dbgen.AgentTaskQueue) {
 	snap, _ := marshalAgentSnapshot(pickedAgent)
 	triggerID := msg.ID
 	_, err = s.q.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
-		WorkspaceID:      run.WorkspaceID,
-		TaskCardID:       run.TaskCardID,
-		AgentID:          pickedID,
-		RuntimeID:        pickedAgent.RuntimeID,
+		WorkspaceID: run.WorkspaceID,
+		TaskCardID:  run.TaskCardID,
+		AgentID:     pickedID,
+		// Safe to deref: the selection loop above only sets found=true when
+		// pickedAgent.RuntimeID != nil (unbound agents are skipped).
+		RuntimeID:        *pickedAgent.RuntimeID,
 		TriggerMessageID: &triggerID,
 		AgentSnapshot:    snap,
 		SessionID:        resumeSession(ctx, s.q, run.TaskCardID, pickedID),

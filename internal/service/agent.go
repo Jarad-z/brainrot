@@ -258,8 +258,15 @@ func NewAgent(pool *pgxpool.Pool, q *dbgen.Queries, ws *Workspace) *Agent {
 // publisher can modify or archive theirs. Workspace owners do not get an
 // override (deliberate; if a member leaves the workspace, their agents go
 // with them).
-func (a *Agent) requireAgentOwner(ctx context.Context, runtimeID, caller uuid.UUID) error {
-	r, err := a.q.GetRuntime(ctx, runtimeID)
+// requireAgentOwner verifies caller owns the agent's runtime. An unbound agent
+// (runtimeID == nil) has no owner-runtime, so it can never pass this check —
+// nobody owns it, and it can't be published/updated/archived by anyone. We
+// return ErrForbidden in that case (a permission error, not a crash).
+func (a *Agent) requireAgentOwner(ctx context.Context, runtimeID *uuid.UUID, caller uuid.UUID) error {
+	if runtimeID == nil {
+		return ErrForbidden
+	}
+	r, err := a.q.GetRuntime(ctx, *runtimeID)
 	if err != nil {
 		return err
 	}
@@ -276,7 +283,7 @@ func (a *Agent) Create(ctx context.Context, caller uuid.UUID, in AgentInput) (db
 	if err := a.ws.requireRole(ctx, in.WorkspaceID, caller, RoleOwner, RoleEditor, RoleViewer); err != nil {
 		return dbgen.Agent{}, err
 	}
-	if err := a.requireAgentOwner(ctx, in.RuntimeID, caller); err != nil {
+	if err := a.requireAgentOwner(ctx, &in.RuntimeID, caller); err != nil {
 		return dbgen.Agent{}, err
 	}
 	if err := validateHandle(in.Handle); err != nil {
@@ -346,7 +353,7 @@ func (a *Agent) Create(ctx context.Context, caller uuid.UUID, in AgentInput) (db
 
 	row, err := a.q.CreateAgent(ctx, dbgen.CreateAgentParams{
 		WorkspaceID:  in.WorkspaceID,
-		RuntimeID:    in.RuntimeID,
+		RuntimeID:    &in.RuntimeID,
 		Handle:       in.Handle,
 		Name:         in.Name,
 		AvatarUrl:    textOrNull(in.AvatarURL),
@@ -538,9 +545,13 @@ func (a *Agent) ListAvailableAgents(ctx context.Context, wsID, callerID uuid.UUI
 	}
 	out := make([]AgentRef, 0, len(own))
 	for _, ag := range own {
+		online := false
+		if ag.RuntimeID != nil {
+			online = runtimeOnlineByID[*ag.RuntimeID]
+		}
 		out = append(out, AgentRef{
 			Agent: ag, EffectiveHandle: ag.Handle, IsInstalled: false,
-			RuntimeOnline: runtimeOnlineByID[ag.RuntimeID],
+			RuntimeOnline: online,
 		})
 	}
 	installs, err := a.q.ListInstallsByWorkspace(ctx, wsID)
@@ -568,8 +579,10 @@ func (a *Agent) ListAvailableAgents(ctx context.Context, wsID, callerID uuid.UUI
 		// per-ws map. One extra fetch per install (accepted: same N+1 budget
 		// as the existing GetAgent above; installs are bounded by ~dozens).
 		online := false
-		if rt, rerr := a.q.GetRuntime(ctx, full.RuntimeID); rerr == nil {
-			online = rt.Online
+		if full.RuntimeID != nil {
+			if rt, rerr := a.q.GetRuntime(ctx, *full.RuntimeID); rerr == nil {
+				online = rt.Online
+			}
 		}
 		out = append(out, AgentRef{
 			Agent: full, EffectiveHandle: eff, IsInstalled: true, InstallID: &instID,

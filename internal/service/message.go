@@ -14,6 +14,12 @@ import (
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
+// ErrAgentUnbound is returned when a dispatch is attempted against an agent
+// that has no runtime (runtime_id IS NULL). An unbound agent — e.g. a freshly
+// forked template agent that hasn't been claimed by a daemon — must never be
+// enqueued: it has no daemon to run it, so it can never be claimed.
+var ErrAgentUnbound = errors.New("message: agent is not bound to a daemon")
+
 type Message struct {
 	pool *pgxpool.Pool
 	q    *dbgen.Queries
@@ -137,12 +143,18 @@ func (s *Message) AppendUser(ctx context.Context, caller, cardID uuid.UUID, text
 	queuedBehindActive := false
 	msgIDCopy := msg.ID
 	for _, v := range vlist {
+		// Dispatch guard: an unbound agent (runtime_id IS NULL) has no daemon
+		// to run it. Reject the whole enqueue rather than write a queue row that
+		// can never be claimed (AgentTaskQueue.RuntimeID is NOT NULL).
+		if v.agent.RuntimeID == nil {
+			return dbgen.Message{}, nil, ErrAgentUnbound
+		}
 		snap, _ := marshalAgentSnapshot(v.agent)
 		row, err := qtx.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
 			WorkspaceID:      proj.WorkspaceID,
 			TaskCardID:       cardID,
 			AgentID:          v.id,
-			RuntimeID:        v.agent.RuntimeID,
+			RuntimeID:        *v.agent.RuntimeID,
 			TriggerMessageID: &msgIDCopy,
 			AgentSnapshot:    snap,
 			SessionID:        resumeSession(ctx, qtx, cardID, v.id),
@@ -154,7 +166,7 @@ func (s *Message) AppendUser(ctx context.Context, caller, cardID uuid.UUID, text
 			}
 			return dbgen.Message{}, nil, err
 		}
-		runs = append(runs, EnqueuedRun{RunID: row.ID, AgentID: v.id, RuntimeID: v.agent.RuntimeID})
+		runs = append(runs, EnqueuedRun{RunID: row.ID, AgentID: v.id, RuntimeID: *v.agent.RuntimeID})
 		if err := qtx.AppendPromotedAgent(ctx, dbgen.AppendPromotedAgentParams{
 			ID:      msg.ID,
 			AgentID: v.id.String(),
