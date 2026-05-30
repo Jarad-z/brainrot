@@ -32,6 +32,7 @@ type Deps struct {
 	WorkspaceInvitation *service.WorkspaceInvitation
 	Marketplace         *service.Marketplace
 	Plugin              *service.PluginService
+	ProjectMarketplace  *service.ProjectMarketplace
 	BrowserHub          *realtime.Hub
 	DaemonHub           *daemonws.Hub
 	OnCancelRun         func(runtimeID, runID uuid.UUID)
@@ -73,6 +74,7 @@ func newRouter(d Deps) *chi.Mux {
 	mph := &handler.MarketplaceHandler{Svc: d.Marketplace}
 	ath := &handler.AuthTokenHandler{Svc: d.Auth}
 	plh := &handler.PluginHandler{Svc: d.Plugin}
+	pmph := &handler.ProjectMarketplaceHandler{Svc: d.ProjectMarketplace}
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Post("/auth/register", ah.Register)
@@ -186,6 +188,15 @@ func newRouter(d Deps) *chi.Mux {
 			r.Get("/agents/{agent_id}/plugins", plh.ListAgentPlugins)
 			r.Patch("/agents/{agent_id}/plugins/{install_id}", plh.SetAttachmentEnabled)
 			r.Delete("/agents/{agent_id}/plugins/{install_id}", plh.Detach)
+
+			// Project template marketplace
+			r.Post("/projects/{project_id}/publish", pmph.Publish)
+			r.Post("/templates/{template_id}/versions", pmph.PushVersion)
+			r.Patch("/templates/{template_id}/visibility", pmph.SetVisibility)
+			r.Get("/workspaces/{ws_id}/templates", pmph.ListByWorkspace)
+			r.Get("/marketplace/projects", pmph.Search)
+			r.Get("/marketplace/projects/{template_id}", pmph.Get)
+			r.Post("/workspaces/{ws_id}/project-forks", pmph.Fork)
 		})
 	})
 
