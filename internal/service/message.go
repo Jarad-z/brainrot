@@ -146,6 +146,14 @@ func (s *Message) AppendUser(ctx context.Context, caller, cardID uuid.UUID, text
 		// Dispatch guard: an unbound agent (runtime_id IS NULL) has no daemon
 		// to run it. Reject the whole enqueue rather than write a queue row that
 		// can never be claimed (AgentTaskQueue.RuntimeID is NOT NULL).
+		//
+		// This deliberately ABORTS the append (rolls back the message insert),
+		// unlike the "queued behind active run" path below which continues with
+		// partial success. The difference is intentional: queueing is a transient
+		// state that resolves itself when the active run finishes, but an unbound
+		// mention is a permanent caller error — silently posting the message with
+		// no run would make `@unbound-agent` look like it worked. Don't soften
+		// this to a `continue`.
 		if v.agent.RuntimeID == nil {
 			return dbgen.Message{}, nil, ErrAgentUnbound
 		}

@@ -257,11 +257,9 @@ func NewAgent(pool *pgxpool.Pool, q *dbgen.Queries, ws *Workspace) *Agent {
 // runtime the agent runs on. agents are a per-user resource — only the
 // publisher can modify or archive theirs. Workspace owners do not get an
 // override (deliberate; if a member leaves the workspace, their agents go
-// with them).
-// requireAgentOwner verifies caller owns the agent's runtime. An unbound agent
-// (runtimeID == nil) has no owner-runtime, so it can never pass this check —
-// nobody owns it, and it can't be published/updated/archived by anyone. We
-// return ErrForbidden in that case (a permission error, not a crash).
+// with them). An unbound agent (runtimeID == nil) has no owner-runtime and can
+// never pass this check, so it returns ErrForbidden (a permission error, not a
+// crash).
 func (a *Agent) requireAgentOwner(ctx context.Context, runtimeID *uuid.UUID, caller uuid.UUID) error {
 	if runtimeID == nil {
 		return ErrForbidden

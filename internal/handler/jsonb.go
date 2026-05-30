@@ -23,9 +23,9 @@ type AgentView struct {
 	ID          uuid.UUID `json:"id"`
 	WorkspaceID uuid.UUID `json:"workspace_id"`
 	// RuntimeID is null for an unbound agent (e.g. a freshly forked template
-	// agent not yet claimed by a daemon). Pointer + omitempty so the wire
-	// carries `null`/absent rather than a misleading zero UUID. Matches the
-	// nullable agent.runtime_id column (migration 000015).
+	// agent not yet claimed by a daemon). A pointer so the wire carries explicit
+	// `null` rather than a misleading zero UUID. Matches the nullable
+	// agent.runtime_id column (migration 000015).
 	RuntimeID    *uuid.UUID  `json:"runtime_id"`
 	Handle       string      `json:"handle"`
 	Name         string      `json:"name"`
