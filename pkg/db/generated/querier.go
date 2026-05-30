@@ -41,6 +41,9 @@ type Querier interface {
 	// Plugin version ==============================================================
 	CreatePluginVersion(ctx context.Context, arg CreatePluginVersionParams) (PluginVersion, error)
 	CreateProject(ctx context.Context, arg CreateProjectParams) (Project, error)
+	CreateProjectFork(ctx context.Context, arg CreateProjectForkParams) (ProjectFork, error)
+	CreateProjectTemplate(ctx context.Context, arg CreateProjectTemplateParams) (ProjectTemplate, error)
+	CreateProjectTemplateVersion(ctx context.Context, arg CreateProjectTemplateVersionParams) (ProjectTemplateVersion, error)
 	CreateRuntime(ctx context.Context, arg CreateRuntimeParams) (AgentRuntime, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (UserSession, error)
 	CreateTaskCard(ctx context.Context, arg CreateTaskCardParams) (TaskCard, error)
@@ -92,13 +95,17 @@ type Querier interface {
 	// workspace has actually installed; daemon code doesn't need browse access.
 	GetPluginVersionForRuntime(ctx context.Context, arg GetPluginVersionForRuntimeParams) (PluginVersion, error)
 	GetProject(ctx context.Context, id uuid.UUID) (Project, error)
+	GetProjectTemplate(ctx context.Context, id uuid.UUID) (ProjectTemplate, error)
+	GetProjectTemplateVersion(ctx context.Context, id uuid.UUID) (ProjectTemplateVersion, error)
 	GetPublicAgent(ctx context.Context, id uuid.UUID) (GetPublicAgentRow, error)
+	GetPublicTemplate(ctx context.Context, id uuid.UUID) (GetPublicTemplateRow, error)
 	GetRelationship(ctx context.Context, arg GetRelationshipParams) (UserRelationship, error)
 	GetRun(ctx context.Context, id uuid.UUID) (AgentTaskQueue, error)
 	GetRuntime(ctx context.Context, id uuid.UUID) (AgentRuntime, error)
 	GetRuntimeWithSecret(ctx context.Context, id uuid.UUID) (GetRuntimeWithSecretRow, error)
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (GetSessionByTokenHashRow, error)
 	GetTaskCard(ctx context.Context, id uuid.UUID) (TaskCard, error)
+	GetTemplateBySourceProject(ctx context.Context, arg GetTemplateBySourceProjectParams) (ProjectTemplate, error)
 	GetUserByEmail(ctx context.Context, email string) (AppUser, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (AppUser, error)
 	GetWorkspaceInvitation(ctx context.Context, id uuid.UUID) (WorkspaceInvitation, error)
@@ -106,7 +113,14 @@ type Querier interface {
 	InsertAgentMessage(ctx context.Context, arg InsertAgentMessageParams) (Message, error)
 	InsertArtifact(ctx context.Context, arg InsertArtifactParams) (Artifact, error)
 	InsertAsset(ctx context.Context, arg InsertAssetParams) (Asset, error)
+	InsertClonedAgentMessage(ctx context.Context, arg InsertClonedAgentMessageParams) (Message, error)
+	InsertClonedSystemMessage(ctx context.Context, arg InsertClonedSystemMessageParams) (Message, error)
+	InsertClonedUserMessage(ctx context.Context, arg InsertClonedUserMessageParams) (Message, error)
 	InsertDirectMessage(ctx context.Context, arg InsertDirectMessageParams) (DirectMessage, error)
+	// Synthetic terminal run row for cloned history. status='done' so the daemon
+	// never re-claims it (ClaimPendingTasks filters status='pending'); metadata
+	// marks it as cloned.
+	InsertHistoricalRun(ctx context.Context, arg InsertHistoricalRunParams) (AgentTaskQueue, error)
 	InsertSystemMessage(ctx context.Context, arg InsertSystemMessageParams) (Message, error)
 	InsertUserMessage(ctx context.Context, arg InsertUserMessageParams) (Message, error)
 	ListAgentPlugins(ctx context.Context, agentID uuid.UUID) ([]ListAgentPluginsRow, error)
@@ -146,6 +160,12 @@ type Querier interface {
 	ListRunsByCard(ctx context.Context, taskCardID uuid.UUID) ([]AgentTaskQueue, error)
 	ListRuntimesByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]AgentRuntime, error)
 	ListTaskCardsByProject(ctx context.Context, projectID uuid.UUID) ([]ListTaskCardsByProjectRow, error)
+	// Raw task_card rows (no busy/agents enrichment) ordered for deterministic
+	// cloning. Named distinctly from tasks.sql's ListTaskCardsByProject, which
+	// returns an enriched row type consumed by the task list UI.
+	ListTaskCardsForClone(ctx context.Context, projectID uuid.UUID) ([]TaskCard, error)
+	ListTemplatesByWorkspace(ctx context.Context, ownerWorkspaceID uuid.UUID) ([]ProjectTemplate, error)
+	ListVersionsByTemplate(ctx context.Context, templateID uuid.UUID) ([]ListVersionsByTemplateRow, error)
 	ListWorkspaceInvitations(ctx context.Context, workspaceID uuid.UUID) ([]ListWorkspaceInvitationsRow, error)
 	ListWorkspacesForUser(ctx context.Context, userID uuid.UUID) ([]Workspace, error)
 	MarkMessageQueued(ctx context.Context, id uuid.UUID) error
@@ -177,6 +197,7 @@ type Querier interface {
 	// Marketplace =================================================================
 	SearchMarketplacePlugins(ctx context.Context, arg SearchMarketplacePluginsParams) ([]Plugin, error)
 	SearchPublicAgents(ctx context.Context, arg SearchPublicAgentsParams) ([]SearchPublicAgentsRow, error)
+	SearchPublicTemplates(ctx context.Context, arg SearchPublicTemplatesParams) ([]SearchPublicTemplatesRow, error)
 	SetAgentPluginEnabled(ctx context.Context, arg SetAgentPluginEnabledParams) error
 	SetArtifactExcluded(ctx context.Context, arg SetArtifactExcludedParams) error
 	SetRelationshipAccepted(ctx context.Context, arg SetRelationshipAcceptedParams) error
@@ -184,6 +205,8 @@ type Querier interface {
 	SetRunRunning(ctx context.Context, id uuid.UUID) error
 	SetRunRunningFromApproval(ctx context.Context, id uuid.UUID) error
 	SetRuntimeOnline(ctx context.Context, arg SetRuntimeOnlineParams) error
+	SetTemplateLatestVersion(ctx context.Context, arg SetTemplateLatestVersionParams) error
+	SetTemplateVisibility(ctx context.Context, arg SetTemplateVisibilityParams) error
 	SweepStaleRuns(ctx context.Context) ([]SweepStaleRunsRow, error)
 	TimeoutExpiredApprovals(ctx context.Context) ([]TimeoutExpiredApprovalsRow, error)
 	TouchAuthTokenLastUsed(ctx context.Context, id uuid.UUID) error

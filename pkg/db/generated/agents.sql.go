@@ -36,7 +36,7 @@ RETURNING id, workspace_id, runtime_id, handle, name, avatar_url, description, i
 
 type CreateAgentParams struct {
 	WorkspaceID  uuid.UUID   `json:"workspace_id"`
-	RuntimeID    uuid.UUID   `json:"runtime_id"`
+	RuntimeID    *uuid.UUID  `json:"runtime_id"`
 	Handle       string      `json:"handle"`
 	Name         string      `json:"name"`
 	AvatarUrl    pgtype.Text `json:"avatar_url"`

@@ -14,7 +14,7 @@ import (
 type Agent struct {
 	ID           uuid.UUID   `json:"id"`
 	WorkspaceID  uuid.UUID   `json:"workspace_id"`
-	RuntimeID    uuid.UUID   `json:"runtime_id"`
+	RuntimeID    *uuid.UUID  `json:"runtime_id"`
 	Handle       string      `json:"handle"`
 	Name         string      `json:"name"`
 	AvatarUrl    pgtype.Text `json:"avatar_url"`
@@ -235,6 +235,41 @@ type Project struct {
 	CreatedBy   uuid.UUID `json:"created_by"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type ProjectFork struct {
+	ID                uuid.UUID  `json:"id"`
+	TargetWorkspaceID uuid.UUID  `json:"target_workspace_id"`
+	TargetProjectID   uuid.UUID  `json:"target_project_id"`
+	SourceTemplateID  *uuid.UUID `json:"source_template_id"`
+	SourceVersionID   *uuid.UUID `json:"source_version_id"`
+	ForkedBy          uuid.UUID  `json:"forked_by"`
+	ForkedAt          time.Time  `json:"forked_at"`
+}
+
+type ProjectTemplate struct {
+	ID               uuid.UUID  `json:"id"`
+	SourceProjectID  *uuid.UUID `json:"source_project_id"`
+	OwnerWorkspaceID uuid.UUID  `json:"owner_workspace_id"`
+	Name             string     `json:"name"`
+	Description      string     `json:"description"`
+	LatestVersionID  *uuid.UUID `json:"latest_version_id"`
+	Visibility       string     `json:"visibility"`
+	PublishedAt      *time.Time `json:"published_at"`
+	Archived         bool       `json:"archived"`
+	CreatedBy        uuid.UUID  `json:"created_by"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+}
+
+type ProjectTemplateVersion struct {
+	ID             uuid.UUID `json:"id"`
+	TemplateID     uuid.UUID `json:"template_id"`
+	Version        string    `json:"version"`
+	Manifest       []byte    `json:"manifest"`
+	ChecksumSha256 string    `json:"checksum_sha256"`
+	CreatedBy      uuid.UUID `json:"created_by"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 type TaskCard struct {

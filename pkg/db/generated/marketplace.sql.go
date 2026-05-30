@@ -104,7 +104,7 @@ type GetInstallByAliasInWorkspaceRow struct {
 	AliasHandle       pgtype.Text `json:"alias_handle"`
 	InstalledBy       *uuid.UUID  `json:"installed_by"`
 	InstalledAt       time.Time   `json:"installed_at"`
-	RuntimeID         uuid.UUID   `json:"runtime_id"`
+	RuntimeID         *uuid.UUID  `json:"runtime_id"`
 	SourceWorkspaceID uuid.UUID   `json:"source_workspace_id"`
 	SourceHandle      string      `json:"source_handle"`
 }
@@ -145,7 +145,7 @@ WHERE a.id = $1 AND a.visibility = 'public' AND a.archived = false
 type GetPublicAgentRow struct {
 	ID                 uuid.UUID   `json:"id"`
 	WorkspaceID        uuid.UUID   `json:"workspace_id"`
-	RuntimeID          uuid.UUID   `json:"runtime_id"`
+	RuntimeID          *uuid.UUID  `json:"runtime_id"`
 	Handle             string      `json:"handle"`
 	Name               string      `json:"name"`
 	AvatarUrl          pgtype.Text `json:"avatar_url"`
@@ -272,7 +272,7 @@ type ListInstallsByWorkspaceRow struct {
 	SourceDescription string      `json:"source_description"`
 	SourceArchived    bool        `json:"source_archived"`
 	SourceVisibility  string      `json:"source_visibility"`
-	SourceRuntimeID   uuid.UUID   `json:"source_runtime_id"`
+	SourceRuntimeID   *uuid.UUID  `json:"source_runtime_id"`
 	PublisherID       uuid.UUID   `json:"publisher_id"`
 	PublisherName     string      `json:"publisher_name"`
 }
@@ -365,7 +365,7 @@ type SearchPublicAgentsParams struct {
 type SearchPublicAgentsRow struct {
 	ID                 uuid.UUID   `json:"id"`
 	WorkspaceID        uuid.UUID   `json:"workspace_id"`
-	RuntimeID          uuid.UUID   `json:"runtime_id"`
+	RuntimeID          *uuid.UUID  `json:"runtime_id"`
 	Handle             string      `json:"handle"`
 	Name               string      `json:"name"`
 	AvatarUrl          pgtype.Text `json:"avatar_url"`
