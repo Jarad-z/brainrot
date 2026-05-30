@@ -914,6 +914,14 @@ GET    /api/v1/tasks/{task_id}/runs
 
 POST   /api/v1/approvals/{approval_id}/decide
 
+POST   /api/v1/projects/{project_id}/publish
+POST   /api/v1/templates/{template_id}/versions
+PATCH  /api/v1/templates/{template_id}/visibility
+GET    /api/v1/workspaces/{ws_id}/templates
+GET    /api/v1/marketplace/projects
+GET    /api/v1/marketplace/projects/{template_id}
+POST   /api/v1/workspaces/{ws_id}/project-forks
+
 GET    /ws                                              // WebSocket
 ```
 
@@ -1205,3 +1213,66 @@ The old `workspace_id` field on the response is set to the *viewing* workspace, 
 ### Cross-workspace task execution
 
 When a user in wsB @-mentions an installed agent (`agent.runtime_id` points to publisher Alice in wsA), the `agent_task_queue` row is created with `runtime_id = alice's runtime`, `workspace_id = wsB`. Alice's daemon claims the task by runtime_id (workspace-agnostic), runs Claude CLI in her local workdir (path is `<WorkdirRoot>/_projects/<projectID>/cards/<cardShort>`, keyed by projectID + cardShort — projectID scoping avoids collisions with her own wsA tasks rather than a workspace prefix), and streams the result back via the standard `POST /api/daemon/runs/{run_id}/messages` path. The viewing workspace wsB sees the message live via task scope WS broadcast.
+
+## Project Template Marketplace
+
+Cross-workspace **project** sharing — the project-level parallel to the Agent Marketplace above. An owner/editor publishes a project as a `project_template`, freezes its current state (cards + agents + full chat history) into an immutable, versioned snapshot, and optionally lists it on the global marketplace. Other workspaces browse the marketplace and fork a template into a brand-new project of their own. Forks clone agents as fresh private rows bound to the forking workspace's own daemon, so no compute or IP crosses workspace boundaries (unlike installed marketplace *agents*, which run on the publisher's daemon).
+
+The marketplace browse surface exposes a **capability summary only** — card titles, agent count, per-agent skill/command names+descriptions, and the version list. Instructions, hook bodies, MCP config, and skill/command/subagent content bodies are never exposed (the publisher's IP).
+
+### POST /api/v1/projects/{project_id}/publish
+
+Register a project as a template. Creates a new `project_template` (or reuses the existing one for this project) with visibility `private`. Caller must be owner/editor of the project's workspace.
+
+**Request body:** `{"name"?: string, "description"?: string}` — both optional; default to the project's own name/description.
+**Success (200):** `{id, owner_workspace_id, name, description, visibility, created_at}`.
+**Errors:** 403 `forbidden` (not owner/editor of the project's workspace).
+
+### POST /api/v1/templates/{template_id}/versions
+
+Freeze the source project's current state (cards + agents + full chat history) into an immutable version. Caller must be owner/editor of the template's owner workspace.
+
+**Request body:** `{"version": string}` — semver string, unique per template.
+**Success (200):** `{id, template_id, version, checksum_sha256, created_at}`.
+**Errors:** 403 `forbidden` (not owner/editor of the template's owner workspace); 409 on duplicate `version` for this template.
+
+### PATCH /api/v1/templates/{template_id}/visibility
+
+List/unlist the template on the global marketplace. Caller must own the template's workspace.
+
+**Request body:** `{"public": boolean}`.
+**Success (204).**
+**Errors:** 403 `forbidden` (caller does not own the template's workspace).
+
+### GET /api/v1/workspaces/{ws_id}/templates
+
+List templates owned by this workspace. Any ws member may view.
+
+**Success (200):** template list owned by `ws_id`.
+**Errors:** 403 `forbidden` (not a ws member).
+
+### GET /api/v1/marketplace/projects
+
+Search public templates. Open to any logged-in user.
+
+**Query params:**
+- `q` (optional) — substring match against template name/description
+- `limit` (optional) — page size
+- `offset` (optional) — page offset
+
+**Success (200):** `PublicTemplateView[]` — capability summary only: card titles, agent count, per-agent skill/command names+descriptions, and the version list. **No** instructions, hook bodies, or MCP config.
+
+### GET /api/v1/marketplace/projects/{template_id}
+
+Single public template detail — full version list plus the capability summary (same fields as the search row).
+**Errors:** 404 `not_found` (private or unlisted).
+
+### POST /api/v1/workspaces/{ws_id}/project-forks
+
+Fork a template into this workspace. Caller must be owner/editor of the target workspace.
+
+**Request body:** `{"template_id": "<uuid>", "version_id"?: "<uuid>", "name"?: string}` — `version_id` optional (defaults to the latest version); `name` optional (defaults to the template's name).
+**Success (200):** the newly created project `{id, workspace_id, name, description, created_at}`.
+**Errors:** 403 `forbidden` (caller not owner/editor of target ws).
+
+Agents are cloned as new private rows bound to the workspace's default daemon (or left unbound if the workspace has none). Full chat history is cloned and re-grounded onto the new project's cards.
