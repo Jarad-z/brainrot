@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"github.com/zhangtema/brainrot/internal/events"
 	"github.com/zhangtema/brainrot/internal/service"
@@ -195,4 +196,332 @@ func TestSearchAndGetPublicTemplate(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrTemplateNotPublic)
 	_, err = pm.GetPublicTemplate(ctx, uuid.New())
 	require.ErrorIs(t, err, service.ErrTemplateNotPublic)
+}
+
+// forkServices bundles the service set the fork tests reuse.
+type forkServices struct {
+	pool *pgxpool.Pool
+	q    *dbgen.Queries
+	wsS  *service.Workspace
+	agS  *service.Agent
+	pjS  *service.Project
+	tkS  *service.Task
+	msgS *service.Message
+	run  *service.Run
+	pm   *service.ProjectMarketplace
+}
+
+func newForkServices(t *testing.T) forkServices {
+	t.Helper()
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	bus := events.NewBus()
+	wsS := service.NewWorkspace(pool, q)
+	agS := service.NewAgent(pool, q, wsS)
+	pjS := service.NewProject(pool, q, wsS)
+	tkS := service.NewTask(pool, q, wsS, pjS).WithBus(bus)
+	msgS := service.NewMessage(pool, q, wsS, agS).WithBus(bus)
+	run := service.NewRun(pool, q).WithBus(bus)
+	pm := service.NewProjectMarketplace(pool, q, bus, wsS, agS, pjS)
+	return forkServices{pool: pool, q: q, wsS: wsS, agS: agS, pjS: pjS, tkS: tkS, msgS: msgS, run: run, pm: pm}
+}
+
+// makePublicTemplate publishes the given project as a public, versioned
+// template and returns the template id.
+func (fs forkServices) makePublicTemplate(t *testing.T, ctx context.Context, projID, owner uuid.UUID, name string) uuid.UUID {
+	t.Helper()
+	tpl, err := fs.pm.PublishTemplate(ctx, projID, owner, name, "desc")
+	require.NoError(t, err)
+	_, err = fs.pm.PushTemplateVersion(ctx, tpl.ID, owner, "1.0.0")
+	require.NoError(t, err)
+	require.NoError(t, fs.pm.SetVisibility(ctx, tpl.ID, owner, true))
+	return tpl.ID
+}
+
+// countForks reads project_fork directly (no generated reader for it) and
+// returns how many fork rows point at the given target project.
+func countForks(t *testing.T, ctx context.Context, pool *pgxpool.Pool, targetProjID uuid.UUID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM project_fork WHERE target_project_id = $1`, targetProjID).Scan(&n))
+	return n
+}
+
+// TestForkTemplate_FullRoundTrip publishes a source project (agent + card + a
+// user message AND a real agent reply on a backing run) and forks it into a
+// DIFFERENT workspace that has its own daemon. It asserts the clone is complete
+// and re-grounded: new project + card, cloned user + agent messages, mentions
+// remapped to the NEW agent id, the cloned agent bound to the target's runtime,
+// the synthetic run terminal (status=done, cloned_from_history, session NULL),
+// and a project_fork row recorded.
+func TestForkTemplate_FullRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	fs := newForkServices(t)
+
+	// --- Source workspace with a daemon, an agent, a card, and history. ---
+	srcOwner := testdb.MakeUser(t, ctx, fs.pool, "fork-src@x.com", "Src Owner")
+	srcWS, err := fs.wsS.Create(ctx, srcOwner, "Src WS", "fork-src-ws")
+	require.NoError(t, err)
+	srcRuntime := testdb.MakeRuntime(t, ctx, fs.pool, srcWS.ID, srcOwner, "src-host")
+
+	writer, err := fs.agS.Create(ctx, srcOwner, service.AgentInput{
+		WorkspaceID: srcWS.ID, RuntimeID: srcRuntime, Handle: "writer", Name: "Writer",
+		Instructions: "you write",
+	})
+	require.NoError(t, err)
+
+	srcProj, err := fs.pjS.Create(ctx, srcOwner, srcWS.ID, "Src Project", "the source")
+	require.NoError(t, err)
+	srcCard, err := fs.tkS.Create(ctx, srcOwner, srcProj.ID, "Write the report", "summ", 0)
+	require.NoError(t, err)
+
+	// User message @writer enqueues a run; the agent then replies on that run.
+	_, runs, err := fs.msgS.AppendUser(ctx, srcOwner, srcCard.ID, "go @writer", []string{writer.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	_, err = fs.run.AppendAgentMessage(ctx, runs[0].RunID, 1, map[string]any{
+		"type": "assistant_text", "text": "on it",
+	})
+	require.NoError(t, err)
+	require.NoError(t, fs.run.Complete(ctx, runs[0].RunID, "done", "", "SRC-SESSION"))
+
+	tplID := fs.makePublicTemplate(t, ctx, srcProj.ID, srcOwner, "Round Trip Template")
+
+	// --- Target workspace (different owner) with its own daemon. ---
+	tgtOwner := testdb.MakeUser(t, ctx, fs.pool, "fork-tgt@x.com", "Tgt Owner")
+	tgtWS, err := fs.wsS.Create(ctx, tgtOwner, "Tgt WS", "fork-tgt-ws")
+	require.NoError(t, err)
+	tgtRuntime := testdb.MakeRuntime(t, ctx, fs.pool, tgtWS.ID, tgtOwner, "tgt-host")
+
+	// --- Fork. ---
+	newProj, err := fs.pm.ForkTemplate(ctx, tplID, tgtWS.ID, tgtOwner, nil)
+	require.NoError(t, err)
+	require.Equal(t, tgtWS.ID, newProj.WorkspaceID)
+	require.Equal(t, "Src Project", newProj.Name)
+
+	// New project lives in the target ws.
+	projs, err := fs.q.ListProjectsByWorkspace(ctx, tgtWS.ID)
+	require.NoError(t, err)
+	require.Len(t, projs, 1)
+	require.Equal(t, newProj.ID, projs[0].ID)
+
+	// The cloned "writer" exists in the target ws, bound to the target's runtime.
+	tgtAgents, err := fs.q.ListAgentsByWorkspace(ctx, tgtWS.ID)
+	require.NoError(t, err)
+	require.Len(t, tgtAgents, 1)
+	newWriter := tgtAgents[0]
+	require.Equal(t, "writer", newWriter.Handle)
+	require.NotEqual(t, writer.ID, newWriter.ID, "cloned agent must be a fresh row")
+	require.NotNil(t, newWriter.RuntimeID)
+	require.Equal(t, tgtRuntime, *newWriter.RuntimeID, "cloned agent must bind to target's runtime")
+
+	// One cloned card.
+	cards, err := fs.q.ListTaskCardsForClone(ctx, newProj.ID)
+	require.NoError(t, err)
+	require.Len(t, cards, 1)
+	require.Equal(t, "Write the report", cards[0].Title)
+	require.Equal(t, "open", cards[0].Status, "cloned cards start open")
+
+	// Messages cloned in order: user message + agent reply.
+	msgs, err := fs.q.ListMessagesByCard(ctx, cards[0].ID)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+
+	var userMsg, agentMsg *dbgen.Message
+	for i := range msgs {
+		switch msgs[i].Role {
+		case "user":
+			userMsg = &msgs[i]
+		case "agent":
+			agentMsg = &msgs[i]
+		}
+	}
+	require.NotNil(t, userMsg, "user message must clone")
+	require.NotNil(t, agentMsg, "agent message must clone")
+
+	// The user message's mentions are remapped to the NEW writer id.
+	var uc map[string]any
+	require.NoError(t, json.Unmarshal(userMsg.Content, &uc))
+	mentions, _ := uc["mentions"].([]any)
+	require.Len(t, mentions, 1)
+	require.Equal(t, newWriter.ID.String(), mentions[0], "mention must remap to new agent id")
+	require.NotEqual(t, writer.ID.String(), mentions[0], "mention must not keep the source agent id")
+
+	// The agent message is authored by the new writer and backed by a synthetic run.
+	require.NotNil(t, agentMsg.AuthorAgentID)
+	require.Equal(t, newWriter.ID, *agentMsg.AuthorAgentID)
+	require.NotNil(t, agentMsg.TaskRunID, "cloned agent message must reference a run")
+
+	run, err := fs.q.GetRun(ctx, *agentMsg.TaskRunID)
+	require.NoError(t, err)
+	require.Equal(t, "done", run.Status, "synthetic run must be terminal")
+	require.False(t, run.SessionID.Valid, "synthetic run must have no session id")
+	var runMeta map[string]any
+	require.NoError(t, json.Unmarshal(run.Metadata, &runMeta))
+	require.Equal(t, true, runMeta["cloned_from_history"])
+	require.Equal(t, newWriter.ID, run.AgentID)
+	require.Equal(t, tgtRuntime, run.RuntimeID)
+
+	// A project_fork row records provenance.
+	require.Equal(t, 1, countForks(t, ctx, fs.pool, newProj.ID))
+}
+
+// TestForkTemplate_BindingPaths exercises the 0 / 1 / N runtime binding rule:
+// zero runtimes → cloned agents unbound (and agent history skipped); one runtime
+// → bound to it; two runtimes → bound to the OLDEST.
+func TestForkTemplate_BindingPaths(t *testing.T) {
+	ctx := context.Background()
+	fs := newForkServices(t)
+
+	// Source ws + agent + card + a user message AND an agent reply, so there is
+	// agent history that the 0-runtime fork must gracefully skip.
+	srcOwner := testdb.MakeUser(t, ctx, fs.pool, "bind-src@x.com", "Src")
+	srcWS, err := fs.wsS.Create(ctx, srcOwner, "Bind Src", "bind-src-ws")
+	require.NoError(t, err)
+	srcRuntime := testdb.MakeRuntime(t, ctx, fs.pool, srcWS.ID, srcOwner, "bind-src-host")
+	writer, err := fs.agS.Create(ctx, srcOwner, service.AgentInput{
+		WorkspaceID: srcWS.ID, RuntimeID: srcRuntime, Handle: "writer", Name: "Writer",
+	})
+	require.NoError(t, err)
+	srcProj, err := fs.pjS.Create(ctx, srcOwner, srcWS.ID, "Bind Project", "")
+	require.NoError(t, err)
+	srcCard, err := fs.tkS.Create(ctx, srcOwner, srcProj.ID, "Card", "", 0)
+	require.NoError(t, err)
+	_, runs, err := fs.msgS.AppendUser(ctx, srcOwner, srcCard.ID, "go @writer", []string{writer.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	_, err = fs.run.AppendAgentMessage(ctx, runs[0].RunID, 1, map[string]any{"type": "assistant_text", "text": "ok"})
+	require.NoError(t, err)
+	require.NoError(t, fs.run.Complete(ctx, runs[0].RunID, "done", "", "S"))
+
+	tplID := fs.makePublicTemplate(t, ctx, srcProj.ID, srcOwner, "Bind Template")
+
+	// --- 0 runtimes: cloned agent unbound; agent history skipped; fork succeeds. ---
+	zeroOwner := testdb.MakeUser(t, ctx, fs.pool, "bind-zero@x.com", "Zero")
+	zeroWS, err := fs.wsS.Create(ctx, zeroOwner, "Zero WS", "bind-zero-ws")
+	require.NoError(t, err)
+	zeroProj, err := fs.pm.ForkTemplate(ctx, tplID, zeroWS.ID, zeroOwner, nil)
+	require.NoError(t, err)
+	zeroAgents, err := fs.q.ListAgentsByWorkspace(ctx, zeroWS.ID)
+	require.NoError(t, err)
+	require.Len(t, zeroAgents, 1)
+	require.Nil(t, zeroAgents[0].RuntimeID, "0-runtime fork must leave cloned agents unbound")
+	zeroCards, err := fs.q.ListTaskCardsForClone(ctx, zeroProj.ID)
+	require.NoError(t, err)
+	require.Len(t, zeroCards, 1)
+	zeroMsgs, err := fs.q.ListMessagesByCard(ctx, zeroCards[0].ID)
+	require.NoError(t, err)
+	for _, mm := range zeroMsgs {
+		require.NotEqual(t, "agent", mm.Role, "unbound fork must skip agent history")
+	}
+	require.NotEmpty(t, zeroMsgs, "user history still clones with no runtime")
+
+	// --- 1 runtime: bound to it. ---
+	oneOwner := testdb.MakeUser(t, ctx, fs.pool, "bind-one@x.com", "One")
+	oneWS, err := fs.wsS.Create(ctx, oneOwner, "One WS", "bind-one-ws")
+	require.NoError(t, err)
+	oneRuntime := testdb.MakeRuntime(t, ctx, fs.pool, oneWS.ID, oneOwner, "one-host")
+	oneProj, err := fs.pm.ForkTemplate(ctx, tplID, oneWS.ID, oneOwner, nil)
+	require.NoError(t, err)
+	oneAgents, err := fs.q.ListAgentsByWorkspace(ctx, oneWS.ID)
+	require.NoError(t, err)
+	require.Len(t, oneAgents, 1)
+	require.NotNil(t, oneAgents[0].RuntimeID)
+	require.Equal(t, oneRuntime, *oneAgents[0].RuntimeID)
+	_ = oneProj
+
+	// --- 2 runtimes: bound to the OLDEST (earliest created_at). ---
+	twoOwner := testdb.MakeUser(t, ctx, fs.pool, "bind-two@x.com", "Two")
+	twoWS, err := fs.wsS.Create(ctx, twoOwner, "Two WS", "bind-two-ws")
+	require.NoError(t, err)
+	// Insert two runtimes with explicit, distinct created_at so "oldest" is
+	// unambiguous regardless of insertion timing. The unique (workspace,user)
+	// index means each runtime needs a distinct user, so make a second user.
+	twoUser2 := testdb.MakeUser(t, ctx, fs.pool, "bind-two2@x.com", "Two2")
+	var oldRuntime, newRuntime uuid.UUID
+	require.NoError(t, fs.pool.QueryRow(ctx, `
+		INSERT INTO agent_runtime (workspace_id, user_id, name, host, os, arch, secret_hash, capacity, created_at)
+		VALUES ($1, $2, 'old', 'h', 'linux', 'amd64', 'x', 8, now() - interval '1 hour')
+		RETURNING id`, twoWS.ID, twoOwner).Scan(&oldRuntime))
+	require.NoError(t, fs.pool.QueryRow(ctx, `
+		INSERT INTO agent_runtime (workspace_id, user_id, name, host, os, arch, secret_hash, capacity, created_at)
+		VALUES ($1, $2, 'new', 'h', 'linux', 'amd64', 'x', 8, now())
+		RETURNING id`, twoWS.ID, twoUser2).Scan(&newRuntime))
+	twoProj, err := fs.pm.ForkTemplate(ctx, tplID, twoWS.ID, twoOwner, nil)
+	require.NoError(t, err)
+	twoAgents, err := fs.q.ListAgentsByWorkspace(ctx, twoWS.ID)
+	require.NoError(t, err)
+	require.Len(t, twoAgents, 1)
+	require.NotNil(t, twoAgents[0].RuntimeID)
+	require.Equal(t, oldRuntime, *twoAgents[0].RuntimeID, "must bind to the oldest runtime")
+	require.NotEqual(t, newRuntime, *twoAgents[0].RuntimeID)
+	_ = twoProj
+}
+
+// TestForkTemplate_HandleConflict forks a template whose agent handle ("writer")
+// already exists in the target ws. The cloned agent must get a suffixed handle
+// ("writer-2"), and the cloned card's mention must point at the NEW writer-2 id,
+// not the pre-existing "writer".
+func TestForkTemplate_HandleConflict(t *testing.T) {
+	ctx := context.Background()
+	fs := newForkServices(t)
+
+	// Source ws with a "writer" agent + a card mentioning it.
+	srcOwner := testdb.MakeUser(t, ctx, fs.pool, "hc-src@x.com", "Src")
+	srcWS, err := fs.wsS.Create(ctx, srcOwner, "HC Src", "hc-src-ws")
+	require.NoError(t, err)
+	srcRuntime := testdb.MakeRuntime(t, ctx, fs.pool, srcWS.ID, srcOwner, "hc-src-host")
+	srcWriter, err := fs.agS.Create(ctx, srcOwner, service.AgentInput{
+		WorkspaceID: srcWS.ID, RuntimeID: srcRuntime, Handle: "writer", Name: "Writer",
+	})
+	require.NoError(t, err)
+	srcProj, err := fs.pjS.Create(ctx, srcOwner, srcWS.ID, "HC Project", "")
+	require.NoError(t, err)
+	srcCard, err := fs.tkS.Create(ctx, srcOwner, srcProj.ID, "Card", "", 0)
+	require.NoError(t, err)
+	_, _, err = fs.msgS.AppendUser(ctx, srcOwner, srcCard.ID, "go @writer", []string{srcWriter.ID.String()})
+	require.NoError(t, err)
+
+	tplID := fs.makePublicTemplate(t, ctx, srcProj.ID, srcOwner, "HC Template")
+
+	// Target ws ALREADY has a "writer" agent.
+	tgtOwner := testdb.MakeUser(t, ctx, fs.pool, "hc-tgt@x.com", "Tgt")
+	tgtWS, err := fs.wsS.Create(ctx, tgtOwner, "HC Tgt", "hc-tgt-ws")
+	require.NoError(t, err)
+	tgtRuntime := testdb.MakeRuntime(t, ctx, fs.pool, tgtWS.ID, tgtOwner, "hc-tgt-host")
+	preExisting, err := fs.agS.Create(ctx, tgtOwner, service.AgentInput{
+		WorkspaceID: tgtWS.ID, RuntimeID: tgtRuntime, Handle: "writer", Name: "Pre-existing",
+	})
+	require.NoError(t, err)
+
+	newProj, err := fs.pm.ForkTemplate(ctx, tplID, tgtWS.ID, tgtOwner, nil)
+	require.NoError(t, err)
+
+	// Target now has two agents: the pre-existing "writer" and cloned "writer-2".
+	tgtAgents, err := fs.q.ListAgentsByWorkspace(ctx, tgtWS.ID)
+	require.NoError(t, err)
+	require.Len(t, tgtAgents, 2)
+	var cloned *dbgen.Agent
+	for i := range tgtAgents {
+		if tgtAgents[i].ID != preExisting.ID {
+			cloned = &tgtAgents[i]
+		}
+	}
+	require.NotNil(t, cloned)
+	require.Equal(t, "writer-2", cloned.Handle, "cloned handle must be suffixed past the conflict")
+
+	// The cloned card's mention must point at writer-2, NOT the pre-existing writer.
+	cards, err := fs.q.ListTaskCardsForClone(ctx, newProj.ID)
+	require.NoError(t, err)
+	require.Len(t, cards, 1)
+	msgs, err := fs.q.ListMessagesByCard(ctx, cards[0].ID)
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	var uc map[string]any
+	require.NoError(t, json.Unmarshal(msgs[0].Content, &uc))
+	mentions, _ := uc["mentions"].([]any)
+	require.Len(t, mentions, 1)
+	require.Equal(t, cloned.ID.String(), mentions[0], "mention must point at the cloned writer-2")
+	require.NotEqual(t, preExisting.ID.String(), mentions[0], "mention must not point at the pre-existing writer")
 }

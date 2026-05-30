@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zhangtema/brainrot/internal/events"
+	"github.com/zhangtema/brainrot/internal/realtime"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
@@ -397,24 +399,37 @@ func (s *ProjectMarketplace) buildManifest(ctx context.Context, projectID uuid.U
 			return nil, err
 		}
 
-		// First pass: discover every mentioned agent id and resolve it to a
-		// handle (+ append a ManifestAgent). On GetAgent error (archived or
-		// deleted) we skip the id; pass 2 then drops that dangling mention.
+		// First pass: discover every agent this card references and resolve it to
+		// a handle (+ append a ManifestAgent). Two discovery sources:
+		//   - mentionedAgentIDs: user-message mentions[] and permission_request
+		//     payload.agent_id (pass 2 drops any mention left unresolved here).
+		//   - authorAgentID: the author of each agent-role message. An agent that
+		//     replied but was never @-mentioned in a still-present user message
+		//     would otherwise be missing from the manifest, and the fork could not
+		//     reconstruct its messages' authorship. So authoring agents MUST be in
+		//     m.Agents too.
+		// On GetAgent error (archived or deleted) we skip the id.
+		discover := func(agID uuid.UUID) {
+			key := agID.String()
+			if _, ok := agentIDToHandle[key]; ok {
+				return
+			}
+			ag, err := s.q.GetAgent(ctx, agID)
+			if err != nil {
+				return // unresolved → mention dropped in pass 2; author handle empty
+			}
+			agentIDToHandle[key] = ag.Handle
+			if !addedAgent[key] {
+				addedAgent[key] = true
+				m.Agents = append(m.Agents, manifestAgentFrom(ag))
+			}
+		}
 		for _, msg := range msgs {
 			for _, agID := range mentionedAgentIDs(msg) {
-				key := agID.String()
-				if _, ok := agentIDToHandle[key]; ok {
-					continue
-				}
-				ag, err := s.q.GetAgent(ctx, agID)
-				if err != nil {
-					continue // unresolved → mention dropped in pass 2
-				}
-				agentIDToHandle[key] = ag.Handle
-				if !addedAgent[key] {
-					addedAgent[key] = true
-					m.Agents = append(m.Agents, manifestAgentFrom(ag))
-				}
+				discover(agID)
+			}
+			if msg.Role == "agent" && msg.AuthorAgentID != nil {
+				discover(*msg.AuthorAgentID)
 			}
 		}
 
@@ -444,6 +459,17 @@ func (s *ProjectMarketplace) buildManifest(ctx context.Context, projectID uuid.U
 				if msg.Seq.Valid {
 					seq := int(msg.Seq.Int32)
 					mm.Seq = &seq
+				}
+			}
+			// Record the authoring agent's handle on agent-role messages so a
+			// fork can reconstruct authorship (the source author_agent_id is not
+			// portable, and plain agent messages carry no author id in content).
+			// If the author is unresolved (archived/deleted agent → not in the
+			// handle map), leave AgentHandle empty; the fork then skips the
+			// message rather than misattributing it.
+			if msg.Role == "agent" && msg.AuthorAgentID != nil {
+				if h, ok := agentIDToHandle[msg.AuthorAgentID.String()]; ok {
+					mm.AgentHandle = h
 				}
 			}
 			mc.Messages = append(mc.Messages, mm)
@@ -585,6 +611,363 @@ func remapContentIDsToHandles(content []byte, idToHandle map[string]string) json
 		// approval_id points at a source-workspace row — strip it so it can't
 		// dangle after a fork.
 		delete(payload, "approval_id")
+		obj["payload"] = payload
+	}
+
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return json.RawMessage(content)
+	}
+	return json.RawMessage(out)
+}
+
+// ErrTemplateTampered is returned when a frozen version's stored manifest bytes
+// no longer hash to the checksum recorded at freeze time — the version row was
+// tampered with (or corrupted) and must not be forked.
+var ErrTemplateTampered = errors.New("project marketplace: template manifest checksum mismatch")
+
+// ForkTemplate clones a published template into the target workspace as a fresh
+// project + agents + cards + FULL chat history, all re-grounded so it inserts
+// cleanly and the daemon never re-runs the cloned history. Everything happens in
+// a single transaction: a partial fork is never visible.
+//
+// Re-grounding done per element:
+//   - Agents are recreated in the target ws, bound to the target's OLDEST runtime
+//     (the stable primary) or left unbound if the ws has zero runtimes. Secrets
+//     (custom_env / mcp_config) reset to empty — the forker re-supplies them.
+//   - Handle collisions with pre-existing target agents are resolved by suffixing
+//     ("writer" → "writer-2", "-3", …).
+//   - Message content is remapped from manifest @handles back to the NEW agent
+//     ids (mentions[] and permission_request payload.agent_id). Mentions whose
+//     handle didn't clone are dropped.
+//   - Agent history is reconstructed atop SYNTHETIC terminal runs (status='done',
+//     metadata.cloned_from_history=true, session_id NULL) so the daemon's claimer
+//     (which filters status='pending') never touches them. A run cannot exist
+//     without a runtime, so when the target ws has no runtime, agent-role messages
+//     are skipped entirely (the documented 0-daemon behavior) — structure + user
+//     history still clone.
+//   - Cloned message timestamps are baseTime + a per-message millisecond offset so
+//     created_at ordering is deterministic across all cards (time.Now() per message
+//     is too coarse to guarantee tie order).
+func (s *ProjectMarketplace) ForkTemplate(ctx context.Context, templateID, targetWsID, callerID uuid.UUID, versionID *uuid.UUID) (dbgen.Project, error) {
+	if err := s.ws.requireRole(ctx, targetWsID, callerID, RoleOwner, RoleEditor); err != nil {
+		return dbgen.Project{}, err
+	}
+
+	tpl, err := s.q.GetProjectTemplate(ctx, templateID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dbgen.Project{}, ErrTemplateNotFound
+		}
+		return dbgen.Project{}, err
+	}
+	// Public, OR the caller is forking the template their own workspace owns.
+	if tpl.Visibility != "public" && tpl.OwnerWorkspaceID != targetWsID {
+		return dbgen.Project{}, ErrTemplateNotPublic
+	}
+
+	// Resolve the version to fork: explicit, else the template's latest.
+	vid := versionID
+	if vid == nil {
+		vid = tpl.LatestVersionID
+	}
+	if vid == nil {
+		return dbgen.Project{}, ErrTemplateNoVersion
+	}
+	ver, err := s.q.GetProjectTemplateVersion(ctx, *vid)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dbgen.Project{}, ErrTemplateNoVersion
+		}
+		return dbgen.Project{}, err
+	}
+
+	// Tamper check: hash the STORED bytes directly (no unmarshal+remarshal — that
+	// could mask a mismatch by re-canonicalizing). The unmarshal below is only to
+	// READ the manifest, and is independent of the checksum.
+	if ChecksumSHA256(ver.Manifest) != ver.ChecksumSha256 {
+		return dbgen.Project{}, ErrTemplateTampered
+	}
+	var m TemplateManifest
+	if err := json.Unmarshal(ver.Manifest, &m); err != nil {
+		return dbgen.Project{}, err
+	}
+
+	// Resolve the daemon binding: bind cloned agents to the target ws's OLDEST
+	// runtime (ListRuntimesByWorkspace is created_at DESC, so the last element is
+	// the oldest). Zero runtimes → unbound (nil).
+	var boundRuntime *uuid.UUID
+	if rts, err := s.q.ListRuntimesByWorkspace(ctx, targetWsID); err != nil {
+		return dbgen.Project{}, err
+	} else if len(rts) > 0 {
+		oldest := rts[len(rts)-1].ID
+		boundRuntime = &oldest
+	}
+
+	// Single transaction for the whole clone.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return dbgen.Project{}, err
+	}
+	defer tx.Rollback(ctx)
+	qtx := s.q.WithTx(tx)
+
+	newProj, err := qtx.CreateProject(ctx, dbgen.CreateProjectParams{
+		WorkspaceID: targetWsID,
+		Name:        m.Project.Name,
+		Description: m.Project.Description,
+		CreatedBy:   callerID,
+	})
+	if err != nil {
+		return dbgen.Project{}, err
+	}
+
+	// Clone agents. Seed the used-handle set from the target ws's existing agents
+	// so cloned handles never collide with what's already there.
+	used := map[string]bool{}
+	existing, err := s.q.ListAgentsByWorkspace(ctx, targetWsID)
+	if err != nil {
+		return dbgen.Project{}, err
+	}
+	for _, a := range existing {
+		used[strings.ToLower(a.Handle)] = true
+	}
+
+	handleToNewID := map[string]uuid.UUID{} // manifest @handle -> new agent id
+	for _, ma := range m.Agents {
+		handle := uniqueHandle(ma.Handle, used)
+		newAg, err := qtx.CreateAgent(ctx, dbgen.CreateAgentParams{
+			WorkspaceID:  targetWsID,
+			RuntimeID:    boundRuntime,
+			Handle:       handle,
+			Name:         ma.Name,
+			AvatarUrl:    pgtype.Text{},
+			Description:  ma.Description,
+			Instructions: ma.Instructions,
+			Model:        strPtrToText(ma.Model),
+			CustomEnv:    []byte("{}"),
+			CustomArgs:   nonNilJSON(ma.CustomArgs, "[]"),
+			McpConfig:    []byte("{}"),
+			Skills:       nonNilJSON(ma.Skills, "[]"),
+			PluginName:   pgtype.Text{},
+			Commands:     nonNilJSON(ma.Commands, "[]"),
+			Subagents:    nonNilJSON(ma.Subagents, "[]"),
+			Hooks:        nonNilJSON(ma.Hooks, "{}"),
+		})
+		if err != nil {
+			return dbgen.Project{}, err
+		}
+		handleToNewID[ma.Handle] = newAg.ID
+	}
+
+	// Clone cards + full history. globalMsgIndex drives a monotone created_at so
+	// message ordering is deterministic across cards.
+	baseTime := time.Now().UTC()
+	globalMsgIndex := 0
+	nextCreatedAt := func() time.Time {
+		t := baseTime.Add(time.Duration(globalMsgIndex) * time.Millisecond)
+		globalMsgIndex++
+		return t
+	}
+
+	for _, mc := range m.Cards {
+		newCard, err := qtx.CreateTaskCard(ctx, dbgen.CreateTaskCardParams{
+			ProjectID: newProj.ID,
+			Title:     mc.Title,
+			Summary:   mc.Summary,
+			SortOrder: mc.SortOrder,
+			CreatedBy: callerID,
+		})
+		if err != nil {
+			return dbgen.Project{}, err
+		}
+
+		// One synthetic run per source run-group, created lazily on the first
+		// agent message of that group.
+		runGroupToRun := map[string]uuid.UUID{}
+		for _, mm := range mc.Messages {
+			content := remapContentHandlesToIDs(mm.Content, handleToNewID)
+			switch mm.Role {
+			case "user":
+				if _, err := qtx.InsertClonedUserMessage(ctx, dbgen.InsertClonedUserMessageParams{
+					TaskCardID:   newCard.ID,
+					AuthorUserID: &callerID,
+					Content:      content,
+					Metadata:     []byte("{}"),
+					CreatedAt:    nextCreatedAt(),
+				}); err != nil {
+					return dbgen.Project{}, err
+				}
+			case "system":
+				if _, err := qtx.InsertClonedSystemMessage(ctx, dbgen.InsertClonedSystemMessageParams{
+					TaskCardID: newCard.ID,
+					Content:    content,
+					Metadata:   []byte("{}"),
+					CreatedAt:  nextCreatedAt(),
+				}); err != nil {
+					return dbgen.Project{}, err
+				}
+			case "agent":
+				// Resolve the authoring NEW agent from the manifest's recorded
+				// handle. If unresolved (handle empty, or didn't clone) we cannot
+				// attribute the message — skip it rather than misattribute.
+				agentID, ok := handleToNewID[mm.AgentHandle]
+				if !ok {
+					continue
+				}
+				// An agent message needs a backing run row, which requires a
+				// runtime. With no runtime bound, drop agent history entirely.
+				if boundRuntime == nil {
+					continue
+				}
+				runID, ok := runGroupToRun[mm.RunGroup]
+				if !ok {
+					run, err := qtx.InsertHistoricalRun(ctx, dbgen.InsertHistoricalRunParams{
+						WorkspaceID:   targetWsID,
+						TaskCardID:    newCard.ID,
+						AgentID:       agentID,
+						RuntimeID:     *boundRuntime,
+						AgentSnapshot: []byte("{}"),
+					})
+					if err != nil {
+						return dbgen.Project{}, err
+					}
+					runID = run.ID
+					runGroupToRun[mm.RunGroup] = runID
+				}
+				seq := pgtype.Int4{}
+				if mm.Seq != nil {
+					seq = pgtype.Int4{Int32: int32(*mm.Seq), Valid: true}
+				}
+				rid := runID
+				aid := agentID
+				if _, err := qtx.InsertClonedAgentMessage(ctx, dbgen.InsertClonedAgentMessageParams{
+					TaskCardID:    newCard.ID,
+					AuthorAgentID: &aid,
+					Content:       content,
+					TaskRunID:     &rid,
+					Seq:           seq,
+					Metadata:      []byte("{}"),
+					CreatedAt:     nextCreatedAt(),
+				}); err != nil {
+					return dbgen.Project{}, err
+				}
+			default:
+				// Unknown role: clone as a system message so no history is lost.
+				if _, err := qtx.InsertClonedSystemMessage(ctx, dbgen.InsertClonedSystemMessageParams{
+					TaskCardID: newCard.ID,
+					Content:    content,
+					Metadata:   []byte("{}"),
+					CreatedAt:  nextCreatedAt(),
+				}); err != nil {
+					return dbgen.Project{}, err
+				}
+			}
+		}
+	}
+
+	if _, err := qtx.CreateProjectFork(ctx, dbgen.CreateProjectForkParams{
+		TargetWorkspaceID: targetWsID,
+		TargetProjectID:   newProj.ID,
+		SourceTemplateID:  &templateID,
+		SourceVersionID:   vid,
+		ForkedBy:          callerID,
+	}); err != nil {
+		return dbgen.Project{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return dbgen.Project{}, err
+	}
+
+	if s.bus != nil {
+		s.bus.Publish(events.Event{
+			Type:    ProjectForked,
+			Scope:   realtime.ScopeWorkspace,
+			ID:      targetWsID,
+			Payload: map[string]any{"project_id": newProj.ID},
+		})
+	}
+
+	return newProj, nil
+}
+
+// uniqueHandle returns base if its lower-cased form is free in used, else
+// base+"-2", base+"-3", … until one is free. It marks the chosen handle used so
+// repeated calls within one fork never collide with each other either.
+func uniqueHandle(base string, used map[string]bool) string {
+	if !used[strings.ToLower(base)] {
+		used[strings.ToLower(base)] = true
+		return base
+	}
+	for i := 2; ; i++ {
+		cand := base + "-" + strconv.Itoa(i)
+		if !used[strings.ToLower(cand)] {
+			used[strings.ToLower(cand)] = true
+			return cand
+		}
+	}
+}
+
+// nonNilJSON normalizes a manifest JSONB field to insertable bytes: an empty or
+// JSON-null value becomes the given fallback ("[]" for arrays, "{}" for objects)
+// so the agent columns are always valid, non-null JSONB.
+func nonNilJSON(b json.RawMessage, fallback string) []byte {
+	if len(b) == 0 || string(b) == "null" {
+		return []byte(fallback)
+	}
+	return []byte(b)
+}
+
+// strPtrToText converts a manifest *string model into the pgtype.Text the agent
+// column expects (nil → NULL).
+func strPtrToText(s *string) pgtype.Text {
+	if s == nil {
+		return pgtype.Text{}
+	}
+	return pgtype.Text{String: *s, Valid: true}
+}
+
+// remapContentHandlesToIDs is the INVERSE of remapContentIDsToHandles: it
+// rewrites a manifest message's portable @handles back to the NEW per-instance
+// agent ids so the cloned content is live again.
+//   - content.mentions[]: each handle -> handleToID[handle].String(); handles not
+//     in the map (an agent that didn't clone) are DROPPED.
+//   - content.payload.agent_id: handle -> id string; left verbatim if unresolved
+//     (preserves the permission_request shape — mirrors the freeze-side edge case
+//     for an archived agent).
+//
+// approval_id was already stripped at freeze, so there's nothing to re-ground
+// there. Content that isn't a JSON object is returned unchanged.
+func remapContentHandlesToIDs(content []byte, handleToID map[string]uuid.UUID) json.RawMessage {
+	var obj map[string]any
+	if err := json.Unmarshal(content, &obj); err != nil {
+		return json.RawMessage(content)
+	}
+
+	if rawMentions, ok := obj["mentions"].([]any); ok {
+		remapped := make([]any, 0, len(rawMentions))
+		for _, v := range rawMentions {
+			handle, ok := v.(string)
+			if !ok {
+				continue
+			}
+			if id, ok := handleToID[handle]; ok {
+				remapped = append(remapped, id.String())
+			}
+			// handle not in the map (agent didn't clone) → drop the mention.
+		}
+		obj["mentions"] = remapped
+	}
+
+	if payload, ok := obj["payload"].(map[string]any); ok {
+		if rawHandle, ok := payload["agent_id"].(string); ok {
+			if id, ok := handleToID[rawHandle]; ok {
+				payload["agent_id"] = id.String()
+			}
+			// Unresolved handle is left verbatim rather than dropped: removing it
+			// would corrupt the permission_request shape.
+		}
 		obj["payload"] = payload
 	}
 

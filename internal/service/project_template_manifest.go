@@ -31,10 +31,21 @@ type ManifestCard struct {
 }
 
 type ManifestMessage struct {
-	Role     string          `json:"role"`
-	Content  json.RawMessage `json:"content"`
-	RunGroup string          `json:"run_group,omitempty"`
-	Seq      *int            `json:"seq,omitempty"`
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+	// RunGroup labels the source task_run_id this message belonged to (per-card
+	// "r1"/"r2"/…) so a fork can regroup history into fresh synthetic runs.
+	RunGroup string `json:"run_group,omitempty"`
+	Seq      *int   `json:"seq,omitempty"`
+	// AgentHandle is the authoring agent's stable @handle, set ONLY on agent-role
+	// messages. The source message's author_agent_id is not portable across a
+	// fork (it points at a per-instance row), and plain agent messages
+	// (assistant_text/tool_use/…) carry no author id in their content — so the
+	// handle is the only way a fork can reconstruct authorship. ForkTemplate maps
+	// it back to a NEW agent id for both the synthetic run's agent and the
+	// cloned message's author. An agent that authored messages is always present
+	// in TemplateManifest.Agents even if it was never @-mentioned.
+	AgentHandle string `json:"agent_handle,omitempty"`
 }
 
 type ManifestAgent struct {
