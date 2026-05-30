@@ -3,13 +3,27 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zhangtema/brainrot/internal/events"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
+
+// Project-marketplace error sentinels. Kept in this file (not errors.go) so the
+// feature's surface stays in one place — matches marketplace.go / plugin.go.
+var (
+	ErrTemplateNotPublic = errors.New("project marketplace: template not public")
+	ErrTemplateNoVersion = errors.New("project marketplace: template has no source project")
+)
+
+// ProjectForked is the fanout event type emitted when a template is forked into
+// a target workspace (Task 11). Declared here so the publish/fork feature keeps
+// its event names co-located.
+const ProjectForked = "project.forked"
 
 // ProjectMarketplace owns the project-template publish/fork lifecycle.
 // (The publish/search/fork methods are added in later tasks; this skeleton
@@ -25,6 +39,145 @@ type ProjectMarketplace struct {
 
 func NewProjectMarketplace(pool *pgxpool.Pool, q *dbgen.Queries, bus *events.Bus, ws *Workspace, ag *Agent, proj *Project) *ProjectMarketplace {
 	return &ProjectMarketplace{pool: pool, q: q, bus: bus, ws: ws, ag: ag, proj: proj}
+}
+
+// PublishTemplate creates (or returns the existing) template row whose source is
+// the given project. Caller must be owner/editor of the project's workspace.
+// Publishing is idempotent for a given source project: a second call returns the
+// same template row rather than creating a duplicate. Name/description default to
+// the project's own name/description when the args are empty. Note: this only
+// creates the template shell — it does NOT freeze a version. Call
+// PushTemplateVersion to snapshot the manifest, and SetVisibility to make it
+// public (templates start private).
+func (s *ProjectMarketplace) PublishTemplate(ctx context.Context, projectID, callerID uuid.UUID, name, desc string) (dbgen.ProjectTemplate, error) {
+	project, err := s.q.GetProject(ctx, projectID)
+	if err != nil {
+		return dbgen.ProjectTemplate{}, err
+	}
+	if err := s.ws.requireRole(ctx, project.WorkspaceID, callerID, RoleOwner, RoleEditor); err != nil {
+		return dbgen.ProjectTemplate{}, err
+	}
+
+	// Reuse the existing template for this source project if there is one.
+	existing, err := s.q.GetTemplateBySourceProject(ctx, dbgen.GetTemplateBySourceProjectParams{
+		SourceProjectID:  &projectID,
+		OwnerWorkspaceID: project.WorkspaceID,
+	})
+	if err == nil {
+		return existing, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return dbgen.ProjectTemplate{}, err
+	}
+
+	if name == "" {
+		name = project.Name
+	}
+	if desc == "" {
+		desc = project.Description
+	}
+
+	return s.q.CreateProjectTemplate(ctx, dbgen.CreateProjectTemplateParams{
+		SourceProjectID:  &projectID,
+		OwnerWorkspaceID: project.WorkspaceID,
+		Name:             name,
+		Description:      desc,
+		CreatedBy:        callerID,
+	})
+}
+
+// PushTemplateVersion freezes the template's source project into an immutable
+// manifest version and points the template's latest_version_id at it. Caller
+// must be owner/editor of the owning workspace. Returns ErrTemplateNoVersion if
+// the template has no source project to freeze. The version insert and the
+// latest-version update run in one transaction so a template never advertises a
+// latest_version_id that doesn't exist. A duplicate version string for the same
+// template is rejected (unique violation → clear error).
+func (s *ProjectMarketplace) PushTemplateVersion(ctx context.Context, templateID, callerID uuid.UUID, version string) (dbgen.ProjectTemplateVersion, error) {
+	tpl, err := s.q.GetProjectTemplate(ctx, templateID)
+	if err != nil {
+		return dbgen.ProjectTemplateVersion{}, err
+	}
+	if err := s.ws.requireRole(ctx, tpl.OwnerWorkspaceID, callerID, RoleOwner, RoleEditor); err != nil {
+		return dbgen.ProjectTemplateVersion{}, err
+	}
+	if tpl.SourceProjectID == nil {
+		return dbgen.ProjectTemplateVersion{}, ErrTemplateNoVersion
+	}
+
+	manifest, err := s.buildManifest(ctx, *tpl.SourceProjectID)
+	if err != nil {
+		return dbgen.ProjectTemplateVersion{}, err
+	}
+	bytes, err := CanonicalManifestBytes(manifest)
+	if err != nil {
+		return dbgen.ProjectTemplateVersion{}, err
+	}
+	checksum := ChecksumSHA256(bytes)
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return dbgen.ProjectTemplateVersion{}, err
+	}
+	defer tx.Rollback(ctx)
+	qtx := s.q.WithTx(tx)
+
+	ver, err := qtx.CreateProjectTemplateVersion(ctx, dbgen.CreateProjectTemplateVersionParams{
+		TemplateID:     templateID,
+		Version:        version,
+		Manifest:       bytes,
+		ChecksumSha256: checksum,
+		CreatedBy:      callerID,
+	})
+	if err != nil {
+		if isUniqueViolation(err) {
+			return dbgen.ProjectTemplateVersion{}, errors.New("project marketplace: version already exists")
+		}
+		return dbgen.ProjectTemplateVersion{}, err
+	}
+
+	if err := qtx.SetTemplateLatestVersion(ctx, dbgen.SetTemplateLatestVersionParams{
+		ID:              templateID,
+		LatestVersionID: &ver.ID,
+	}); err != nil {
+		return dbgen.ProjectTemplateVersion{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return dbgen.ProjectTemplateVersion{}, err
+	}
+	return ver, nil
+}
+
+// SetVisibility flips a template between public and private. Caller must be
+// owner/editor of the owning workspace. Going public stamps published_at the
+// first time (the SQL COALESCEs so re-publishing doesn't bump it).
+func (s *ProjectMarketplace) SetVisibility(ctx context.Context, templateID, callerID uuid.UUID, public bool) error {
+	tpl, err := s.q.GetProjectTemplate(ctx, templateID)
+	if err != nil {
+		return err
+	}
+	if err := s.ws.requireRole(ctx, tpl.OwnerWorkspaceID, callerID, RoleOwner, RoleEditor); err != nil {
+		return err
+	}
+	vis := "private"
+	if public {
+		vis = "public"
+	}
+	return s.q.SetTemplateVisibility(ctx, dbgen.SetTemplateVisibilityParams{
+		ID:         templateID,
+		Visibility: vis,
+	})
+}
+
+// ListByWorkspace returns every (non-archived) template owned by the workspace.
+// Any member (owner/editor/viewer) may view — the template list is part of
+// "what can this workspace publish/fork from".
+func (s *ProjectMarketplace) ListByWorkspace(ctx context.Context, wsID, callerID uuid.UUID) ([]dbgen.ProjectTemplate, error) {
+	if err := s.ws.requireRole(ctx, wsID, callerID, RoleOwner, RoleEditor, RoleViewer); err != nil {
+		return nil, err
+	}
+	return s.q.ListTemplatesByWorkspace(ctx, wsID)
 }
 
 // buildManifest freezes a project's structure, agents, and full chat history
