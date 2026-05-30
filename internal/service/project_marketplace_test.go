@@ -809,3 +809,42 @@ func TestForkedAuthorshipAndOrdering(t *testing.T) {
 		require.NotContains(t, string(m.Content), "writer-msg", "card B must not contain card A content")
 	}
 }
+
+// TestForkTemplate_RejectsForeignVersion proves the object-level authz check:
+// a caller may fork a public template, but passing a version_id that belongs to
+// a DIFFERENT template (e.g. a private one) is rejected — otherwise a caller
+// could fork private content by pairing an allowed template id with a foreign
+// version id. (Regression test for the final code review's Important finding.)
+func TestForkTemplate_RejectsForeignVersion(t *testing.T) {
+	ctx := context.Background()
+	fs := newForkServices(t)
+
+	owner := testdb.MakeUser(t, ctx, fs.pool, "foreign-ver@x.com", "Owner")
+	ws, err := fs.wsS.Create(ctx, owner, "WS", "foreign-ver-ws")
+	require.NoError(t, err)
+
+	// Public template A (the one the caller is allowed to fork).
+	projA, err := fs.pjS.Create(ctx, owner, ws.ID, "Public A", "public")
+	require.NoError(t, err)
+	tplAID := fs.makePublicTemplate(t, ctx, projA.ID, owner, "Public Template A")
+
+	// Private template B with its own version — caller is NOT forking B.
+	projB, err := fs.pjS.Create(ctx, owner, ws.ID, "Private B", "private")
+	require.NoError(t, err)
+	tplB, err := fs.pm.PublishTemplate(ctx, projB.ID, owner, "Private Template B", "secret")
+	require.NoError(t, err)
+	verB, err := fs.pm.PushTemplateVersion(ctx, tplB.ID, owner, "1.0.0")
+	require.NoError(t, err)
+	// B stays private (no SetVisibility public).
+
+	// Target workspace with a daemon.
+	tgtOwner := testdb.MakeUser(t, ctx, fs.pool, "foreign-ver-tgt@x.com", "Tgt")
+	tgtWS, err := fs.wsS.Create(ctx, tgtOwner, "Tgt", "foreign-ver-tgt")
+	require.NoError(t, err)
+	_ = testdb.MakeRuntime(t, ctx, fs.pool, tgtWS.ID, tgtOwner, "tgt-host")
+
+	// Fork public A but hand it B's version id → must be rejected, NOT fork B's content.
+	vidB := verB.ID
+	_, err = fs.pm.ForkTemplate(ctx, tplAID, tgtWS.ID, tgtOwner, &vidB)
+	require.Error(t, err, "forking template A with template B's version id must fail")
+}

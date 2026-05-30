@@ -1277,8 +1277,9 @@ Single public template detail — full version list plus the capability summary 
 
 Fork a template into this workspace. Caller must be owner/editor of the target workspace.
 
-**Request body:** `{"template_id": "<uuid>", "version_id"?: "<uuid>", "name"?: string}` — `version_id` optional (defaults to the latest version); `name` optional (defaults to the template's name).
-**Success (200):** the newly created project `{id, workspace_id, name, description, created_at}`.
+**Request body:** `{"template_id": "<uuid>", "version_id"?: "<uuid>"}` — `version_id` optional (defaults to the latest version). The forked project's name comes from the template manifest.
+**Success (201):** the newly created project `{id, workspace_id, name, description, created_at}`.
+**Errors:** 403 forbidden; 404 `not_found` (template not public / version not on this template).
 **Errors:** 403 `forbidden` (caller not owner/editor of target ws).
 
 Agents are cloned as new private rows bound to the workspace's default daemon (or left unbound if the workspace has none). Full chat history is cloned and re-grounded onto the new project's cards.

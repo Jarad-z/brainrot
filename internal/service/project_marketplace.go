@@ -681,6 +681,15 @@ func (s *ProjectMarketplace) ForkTemplate(ctx context.Context, templateID, targe
 		}
 		return dbgen.Project{}, err
 	}
+	// Object-level authz: the version MUST belong to the template the caller was
+	// authorized against above. Otherwise a caller could pair a public template
+	// they may fork with a version_id from a different (e.g. private) template and
+	// fork that template's content. Version IDs are unguessable UUIDs, but we don't
+	// rely on that — verify the link explicitly (also keeps the project_fork audit
+	// row consistent).
+	if ver.TemplateID != templateID {
+		return dbgen.Project{}, ErrTemplateNoVersion
+	}
 
 	// Tamper check: hash the STORED bytes directly (no unmarshal+remarshal — that
 	// could mask a mismatch by re-canonicalizing). The unmarshal below is only to
@@ -820,6 +829,15 @@ func (s *ProjectMarketplace) ForkTemplate(ctx context.Context, templateID, targe
 				if boundRuntime == nil {
 					continue
 				}
+				// Defense against a malformed/hostile manifest: an agent message
+				// MUST carry a run_group and a seq, else the message CHECK
+				// (role='agent' requires task_run_id AND seq non-null) and the
+				// UNIQUE(task_run_id, seq) index would abort the whole fork tx.
+				// An honest manifest always has both (real agent messages always
+				// have a run + seq). Skip the message rather than brick the fork.
+				if mm.RunGroup == "" || mm.Seq == nil {
+					continue
+				}
 				runID, ok := runGroupToRun[mm.RunGroup]
 				if !ok {
 					run, err := qtx.InsertHistoricalRun(ctx, dbgen.InsertHistoricalRunParams{
@@ -835,10 +853,8 @@ func (s *ProjectMarketplace) ForkTemplate(ctx context.Context, templateID, targe
 					runID = run.ID
 					runGroupToRun[mm.RunGroup] = runID
 				}
-				seq := pgtype.Int4{}
-				if mm.Seq != nil {
-					seq = pgtype.Int4{Int32: int32(*mm.Seq), Valid: true}
-				}
+				// Guaranteed non-nil by the guard above.
+				seq := pgtype.Int4{Int32: int32(*mm.Seq), Valid: true}
 				rid := runID
 				aid := agentID
 				if _, err := qtx.InsertClonedAgentMessage(ctx, dbgen.InsertClonedAgentMessageParams{
