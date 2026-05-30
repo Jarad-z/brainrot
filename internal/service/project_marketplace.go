@@ -18,6 +18,7 @@ import (
 var (
 	ErrTemplateNotPublic = errors.New("project marketplace: template not public")
 	ErrTemplateNoVersion = errors.New("project marketplace: template has no source project")
+	ErrTemplateNotFound  = errors.New("project marketplace: template not found")
 )
 
 // ProjectForked is the fanout event type emitted when a template is forked into
@@ -96,6 +97,9 @@ func (s *ProjectMarketplace) PublishTemplate(ctx context.Context, projectID, cal
 func (s *ProjectMarketplace) PushTemplateVersion(ctx context.Context, templateID, callerID uuid.UUID, version string) (dbgen.ProjectTemplateVersion, error) {
 	tpl, err := s.q.GetProjectTemplate(ctx, templateID)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dbgen.ProjectTemplateVersion{}, ErrTemplateNotFound
+		}
 		return dbgen.ProjectTemplateVersion{}, err
 	}
 	if err := s.ws.requireRole(ctx, tpl.OwnerWorkspaceID, callerID, RoleOwner, RoleEditor); err != nil {
@@ -155,6 +159,9 @@ func (s *ProjectMarketplace) PushTemplateVersion(ctx context.Context, templateID
 func (s *ProjectMarketplace) SetVisibility(ctx context.Context, templateID, callerID uuid.UUID, public bool) error {
 	tpl, err := s.q.GetProjectTemplate(ctx, templateID)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTemplateNotFound
+		}
 		return err
 	}
 	if err := s.ws.requireRole(ctx, tpl.OwnerWorkspaceID, callerID, RoleOwner, RoleEditor); err != nil {
