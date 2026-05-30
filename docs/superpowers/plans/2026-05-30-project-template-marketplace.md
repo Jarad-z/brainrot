@@ -318,7 +318,11 @@ VALUES ($1, $2, $3, $4, $5) RETURNING *;
 
 -- Freeze-side reads (used by PushTemplateVersion to build the manifest):
 
--- name: ListTaskCardsByProject :many
+-- NOTE: named ListTaskCardsForClone (not ...ByProject) because tasks.sql
+-- already defines ListTaskCardsByProject returning an enriched row type
+-- (busy + agents aggregates) consumed by the task-list UI; sqlc rejects the
+-- duplicate name. This raw-rows variant is the one Tasks 8 and 11 must call.
+-- name: ListTaskCardsForClone :many
 SELECT * FROM task_card WHERE project_id = $1 ORDER BY sort_order, created_at;
 
 -- Fork-side writes:
@@ -707,7 +711,7 @@ Expected: FAIL — `buildManifest` undefined.
 
 - [ ] **Step 3: Implement `buildManifest`**
 
-Add to `internal/service/project_template_manifest.go`. It reads cards (`ListTaskCardsByProject`), messages per card (`ListMessagesByCard`), and the mentioned agents (`GetAgent`), then:
+Add to `internal/service/project_template_manifest.go`. It reads cards (`ListTaskCardsForClone`), messages per card (`ListMessagesByCard`), and the mentioned agents (`GetAgent`), then:
 - builds an `agentIDToHandle` map for every mentioned agent id,
 - for each card, copies messages, rewriting `content.mentions[]` and `content.payload.agent_id` from id→handle, stripping `metadata.promoted_agents`/`queued`, assigning a `run_group` label per distinct source `task_run_id`,
 - dedupes agents, stripping `custom_env`/`mcp_config` into the untagged fields.
@@ -718,7 +722,7 @@ func (s *ProjectMarketplace) buildManifest(ctx context.Context, projectID uuid.U
 	if err != nil {
 		return nil, err
 	}
-	cards, err := s.q.ListTaskCardsByProject(ctx, projectID)
+	cards, err := s.q.ListTaskCardsForClone(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
