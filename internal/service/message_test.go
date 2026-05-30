@@ -5,6 +5,7 @@ package service_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -147,6 +148,62 @@ func TestMessage_AppendUser_RejectsForeignAgentWithoutInstall(t *testing.T) {
 	_, runs, err := msgS.AppendUser(ctx, bob, cardB.ID, "@reviewer hi", []string{aliceAgent.ID.String()})
 	require.NoError(t, err, "AppendUser must succeed (message persists) but drop the mention silently")
 	require.Empty(t, runs, "foreign uninstalled agent must NOT be enqueued")
+}
+
+// An "unbound" agent has runtime_id IS NULL — e.g. a freshly forked template
+// agent in a workspace with no daemon yet. The dispatch guard in AppendUser must
+// reject the WHOLE append with ErrAgentUnbound rather than write a queue row that
+// can never be claimed (AgentTaskQueue.RuntimeID is NOT NULL).
+//
+// The normal agS.Create requires a runtime, so we insert the unbound agent row
+// directly via q.CreateAgent with RuntimeID: nil. Because it's an own-workspace
+// (non-archived) agent, ListAvailableAgents includes it, so the mention survives
+// the allowed-set filter and actually reaches the runtime==nil guard.
+func TestAppendUser_UnboundAgentRejected(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	authS := service.NewAuth(pool, q)
+	wsS := service.NewWorkspace(pool, q)
+	agS := service.NewAgent(pool, q, wsS)
+	pjS := service.NewProject(pool, q, wsS)
+	tkS := service.NewTask(pool, q, wsS, pjS)
+	msgS := service.NewMessage(pool, q, wsS, agS)
+	ctx := context.Background()
+
+	owner, err := authS.Register(ctx, "ghost-owner@m", "O", "pwpw1234")
+	require.NoError(t, err)
+	w, err := wsS.Create(ctx, owner.ID, "W", "wghost")
+	require.NoError(t, err)
+	p, err := pjS.Create(ctx, owner.ID, w.ID, "P", "")
+	require.NoError(t, err)
+	card, err := tkS.Create(ctx, owner.ID, p.ID, "T", "", 0)
+	require.NoError(t, err)
+
+	// Insert an unbound agent directly: runtime_id IS NULL. JSONB defaults match
+	// the column shapes — custom_env/mcp_config/hooks are objects, the rest arrays.
+	unbound, err := q.CreateAgent(ctx, dbgen.CreateAgentParams{
+		WorkspaceID:  w.ID,
+		RuntimeID:    nil, // <- the whole point: agent has no daemon
+		Handle:       "ghost",
+		Name:         "Ghost",
+		Description:  "",
+		Instructions: "",
+		CustomEnv:    []byte("{}"),
+		CustomArgs:   []byte("[]"),
+		McpConfig:    []byte("{}"),
+		Skills:       []byte("[]"),
+		Commands:     []byte("[]"),
+		Subagents:    []byte("[]"),
+		Hooks:        []byte("{}"),
+	})
+	require.NoError(t, err)
+	require.Nil(t, unbound.RuntimeID, "agent must be genuinely unbound (runtime_id NULL) in the DB")
+
+	// Mentioning the unbound agent must abort the whole append with ErrAgentUnbound.
+	_, runs, err := msgS.AppendUser(ctx, owner.ID, card.ID, "hi @ghost", []string{unbound.ID.String()})
+	require.Error(t, err)
+	require.True(t, errors.Is(err, service.ErrAgentUnbound), "expected ErrAgentUnbound, got %v", err)
+	require.Empty(t, runs)
 }
 
 func TestMessage_NoMentionsJustInserts(t *testing.T) {
