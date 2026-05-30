@@ -146,7 +146,8 @@ func TestPromoteQueued_CaseB_CrossAgent_PromotesMentionedAgent(t *testing.T) {
 		}
 	}
 	require.NotNil(t, editorRun, "expected promote to enqueue editor run")
-	require.Equal(t, editor.RuntimeID, editorRun.RuntimeID, "runtime must be editor's, not writer's")
+	require.NotNil(t, editor.RuntimeID)
+	require.Equal(t, *editor.RuntimeID, editorRun.RuntimeID, "runtime must be editor's, not writer's")
 
 	freshM2, err := f.q.GetMessage(ctx, m2.ID)
 	require.NoError(t, err)
@@ -239,7 +240,8 @@ func TestPromoteQueued_CaseC_MultiMention_SerializesAcrossRuns(t *testing.T) {
 	f.markRunDone(t, runs1[0].RunID)
 
 	editorRun := f.latestRunForAgent(t, editor.ID)
-	require.Equal(t, editor.RuntimeID, editorRun.RuntimeID)
+	require.NotNil(t, editor.RuntimeID)
+	require.Equal(t, *editor.RuntimeID, editorRun.RuntimeID)
 
 	mid, err := f.q.GetMessage(ctx, m2.ID)
 	require.NoError(t, err)
@@ -254,7 +256,8 @@ func TestPromoteQueued_CaseC_MultiMention_SerializesAcrossRuns(t *testing.T) {
 	f.markRunDone(t, editorRun.ID)
 
 	reviewerRun := f.latestRunForAgent(t, reviewer.ID)
-	require.Equal(t, reviewer.RuntimeID, reviewerRun.RuntimeID)
+	require.NotNil(t, reviewer.RuntimeID)
+	require.Equal(t, *reviewer.RuntimeID, reviewerRun.RuntimeID)
 
 	final, err := f.q.GetMessage(ctx, m2.ID)
 	require.NoError(t, err)
