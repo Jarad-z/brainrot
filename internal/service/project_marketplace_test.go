@@ -525,3 +525,287 @@ func TestForkTemplate_HandleConflict(t *testing.T) {
 	require.Equal(t, cloned.ID.String(), mentions[0], "mention must point at the cloned writer-2")
 	require.NotEqual(t, preExisting.ID.String(), mentions[0], "mention must not point at the pre-existing writer")
 }
+
+// TestForkedHistoryIsInert is the primary Task 12 proof: cloned chat history is
+// INERT to the daemon (the synthetic terminal runs are never claimed), yet the
+// forked card is fully alive — a real new @mention enqueues a fresh run with a
+// freshly minted session, untouched by the dead cloned history.
+func TestForkedHistoryIsInert(t *testing.T) {
+	ctx := context.Background()
+	fs := newForkServices(t)
+
+	// --- Source ws + daemon + agent + a card with a real agent reply, so the
+	// fork creates >=1 synthetic (cloned_from_history) run. ---
+	srcOwner := testdb.MakeUser(t, ctx, fs.pool, "inert-src@x.com", "Src")
+	srcWS, err := fs.wsS.Create(ctx, srcOwner, "Inert Src", "inert-src-ws")
+	require.NoError(t, err)
+	srcRuntime := testdb.MakeRuntime(t, ctx, fs.pool, srcWS.ID, srcOwner, "inert-src-host")
+	writer, err := fs.agS.Create(ctx, srcOwner, service.AgentInput{
+		WorkspaceID: srcWS.ID, RuntimeID: srcRuntime, Handle: "writer", Name: "Writer",
+		Instructions: "you write",
+	})
+	require.NoError(t, err)
+	srcProj, err := fs.pjS.Create(ctx, srcOwner, srcWS.ID, "Inert Project", "src")
+	require.NoError(t, err)
+	srcCard, err := fs.tkS.Create(ctx, srcOwner, srcProj.ID, "Write the report", "summ", 0)
+	require.NoError(t, err)
+	_, runs, err := fs.msgS.AppendUser(ctx, srcOwner, srcCard.ID, "go @writer", []string{writer.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	_, err = fs.run.AppendAgentMessage(ctx, runs[0].RunID, 1, map[string]any{
+		"type": "assistant_text", "text": "on it",
+	})
+	require.NoError(t, err)
+	require.NoError(t, fs.run.Complete(ctx, runs[0].RunID, "done", "", "SRC-SESSION"))
+
+	tplID := fs.makePublicTemplate(t, ctx, srcProj.ID, srcOwner, "Inert Template")
+
+	// --- Target ws WITH a daemon (runtime) so agent history clones. ---
+	tgtOwner := testdb.MakeUser(t, ctx, fs.pool, "inert-tgt@x.com", "Tgt")
+	tgtWS, err := fs.wsS.Create(ctx, tgtOwner, "Inert Tgt", "inert-tgt-ws")
+	require.NoError(t, err)
+	tgtRuntime := testdb.MakeRuntime(t, ctx, fs.pool, tgtWS.ID, tgtOwner, "inert-tgt-host")
+
+	newProj, err := fs.pm.ForkTemplate(ctx, tplID, tgtWS.ID, tgtOwner, nil)
+	require.NoError(t, err)
+
+	cards, err := fs.q.ListTaskCardsForClone(ctx, newProj.ID)
+	require.NoError(t, err)
+	require.Len(t, cards, 1)
+	forkedCardID := cards[0].ID
+
+	// Sanity: the fork really did produce a synthetic terminal run on this card
+	// (otherwise "claim returns zero" would be vacuously true).
+	forkedRuns, err := fs.q.ListRunsByCard(ctx, forkedCardID)
+	require.NoError(t, err)
+	require.Len(t, forkedRuns, 1, "fork must have created exactly the synthetic run")
+	require.Equal(t, "done", forkedRuns[0].Status, "cloned run must be terminal")
+	require.False(t, forkedRuns[0].SessionID.Valid, "cloned run must have no session")
+
+	// === Assertion 1: the daemon NEVER claims cloned history. ===
+	// ClaimPendingTasks filters status='pending'; the synthetic run is 'done',
+	// so the target runtime claims ZERO tasks.
+	claimed, err := fs.q.ClaimPendingTasks(ctx, dbgen.ClaimPendingTasksParams{
+		RuntimeID: tgtRuntime, Limit: 10,
+	})
+	require.NoError(t, err)
+	require.Len(t, claimed, 0, "daemon must never claim cloned (terminal) history")
+
+	// === Assertion 2: a real new run STILL enqueues on the forked card. ===
+	// Get the cloned writer in the target ws and @mention it on the forked card.
+	tgtAgents, err := fs.q.ListAgentsByWorkspace(ctx, tgtWS.ID)
+	require.NoError(t, err)
+	require.Len(t, tgtAgents, 1)
+	clonedWriter := tgtAgents[0]
+	require.Equal(t, "writer", clonedWriter.Handle)
+
+	_, newRuns, err := fs.msgS.AppendUser(ctx, tgtOwner, forkedCardID, "continue @writer", []string{clonedWriter.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, newRuns, 1, "a real new mention must enqueue exactly one run despite the synthetic terminal run on the card")
+	require.Equal(t, clonedWriter.ID, newRuns[0].AgentID)
+	require.Equal(t, tgtRuntime, newRuns[0].RuntimeID)
+
+	// === Assertion 3: the new run is fresh — Valid, non-empty session, and NOT
+	// reusing any cloned-history session (cloned runs have NULL session). ===
+	newRun, err := fs.q.GetRun(ctx, newRuns[0].RunID)
+	require.NoError(t, err)
+	require.Equal(t, "pending", newRun.Status, "the real new run must be claimable (pending)")
+	require.True(t, newRun.SessionID.Valid, "the new run must carry a freshly minted session")
+	require.NotEmpty(t, newRun.SessionID.String, "the new run's session must be non-empty")
+	require.NotEqual(t, newRun.ID, forkedRuns[0].ID, "the new run must be a distinct row from the synthetic one")
+
+	// And the new run IS now claimable by the daemon (the synthetic one still is
+	// not): claiming returns exactly the fresh run, never the cloned one.
+	claimed2, err := fs.q.ClaimPendingTasks(ctx, dbgen.ClaimPendingTasksParams{
+		RuntimeID: tgtRuntime, Limit: 10,
+	})
+	require.NoError(t, err)
+	require.Len(t, claimed2, 1, "only the fresh run is claimable; the synthetic run is still inert")
+	require.Equal(t, newRun.ID, claimed2[0].ID, "the claimed task must be the fresh run, not the cloned one")
+}
+
+// TestForkedAuthorshipAndOrdering closes three review-flagged coverage gaps in
+// ForkTemplate/buildManifest: (1) agent authorship survives the freeze->fork
+// round trip via the manifest @handle (and an agent that authored a reply is
+// cloned even when it isn't the only mention); (2) 2+ agent messages sharing one
+// source run collapse to ONE synthetic run after fork; (3) multi-card history
+// keeps per-card ordering with no cross-card mixing.
+func TestForkedAuthorshipAndOrdering(t *testing.T) {
+	ctx := context.Background()
+	fs := newForkServices(t)
+
+	srcOwner := testdb.MakeUser(t, ctx, fs.pool, "auth-src@x.com", "Src")
+	srcWS, err := fs.wsS.Create(ctx, srcOwner, "Auth Src", "auth-src-ws")
+	require.NoError(t, err)
+	srcRuntime := testdb.MakeRuntime(t, ctx, fs.pool, srcWS.ID, srcOwner, "auth-src-host")
+
+	writer, err := fs.agS.Create(ctx, srcOwner, service.AgentInput{
+		WorkspaceID: srcWS.ID, RuntimeID: srcRuntime, Handle: "writer", Name: "Writer",
+		Instructions: "you write",
+	})
+	require.NoError(t, err)
+	editor, err := fs.agS.Create(ctx, srcOwner, service.AgentInput{
+		WorkspaceID: srcWS.ID, RuntimeID: srcRuntime, Handle: "editor", Name: "Editor",
+		Instructions: "you edit",
+	})
+	require.NoError(t, err)
+
+	srcProj, err := fs.pjS.Create(ctx, srcOwner, srcWS.ID, "Auth Project", "src")
+	require.NoError(t, err)
+
+	// --- Card A: user @writer, then writer emits TWO agent messages on ONE run
+	// (assistant_text seq=1, tool_use seq=2). This exercises gap 2. ---
+	cardA, err := fs.tkS.Create(ctx, srcOwner, srcProj.ID, "Card A", "card a summ", 0)
+	require.NoError(t, err)
+	_, runsA, err := fs.msgS.AppendUser(ctx, srcOwner, cardA.ID, "alpha @writer", []string{writer.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, runsA, 1)
+	_, err = fs.run.AppendAgentMessage(ctx, runsA[0].RunID, 1, map[string]any{
+		"type": "assistant_text", "text": "writer-msg-1",
+	})
+	require.NoError(t, err)
+	_, err = fs.run.AppendAgentMessage(ctx, runsA[0].RunID, 2, map[string]any{
+		"type": "tool_use", "text": "writer-msg-2",
+	})
+	require.NoError(t, err)
+	require.NoError(t, fs.run.Complete(ctx, runsA[0].RunID, "done", "", "A-SESSION"))
+
+	// --- Card B: user @editor, editor replies. Distinct content from A, and a
+	// second authoring agent so gap 1 covers "an agent that only authored". ---
+	cardB, err := fs.tkS.Create(ctx, srcOwner, srcProj.ID, "Card B", "card b summ", 1)
+	require.NoError(t, err)
+	_, runsB, err := fs.msgS.AppendUser(ctx, srcOwner, cardB.ID, "bravo @editor", []string{editor.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, runsB, 1)
+	_, err = fs.run.AppendAgentMessage(ctx, runsB[0].RunID, 1, map[string]any{
+		"type": "assistant_text", "text": "editor-msg-1",
+	})
+	require.NoError(t, err)
+	require.NoError(t, fs.run.Complete(ctx, runsB[0].RunID, "done", "", "B-SESSION"))
+
+	tplID := fs.makePublicTemplate(t, ctx, srcProj.ID, srcOwner, "Auth Template")
+
+	// --- Target ws with a daemon. ---
+	tgtOwner := testdb.MakeUser(t, ctx, fs.pool, "auth-tgt@x.com", "Tgt")
+	tgtWS, err := fs.wsS.Create(ctx, tgtOwner, "Auth Tgt", "auth-tgt-ws")
+	require.NoError(t, err)
+	tgtRuntime := testdb.MakeRuntime(t, ctx, fs.pool, tgtWS.ID, tgtOwner, "auth-tgt-host")
+
+	newProj, err := fs.pm.ForkTemplate(ctx, tplID, tgtWS.ID, tgtOwner, nil)
+	require.NoError(t, err)
+
+	// Map cloned agents by handle.
+	tgtAgents, err := fs.q.ListAgentsByWorkspace(ctx, tgtWS.ID)
+	require.NoError(t, err)
+	byHandle := map[string]dbgen.Agent{}
+	for _, a := range tgtAgents {
+		byHandle[a.Handle] = a
+	}
+
+	// === Gap 1: both authoring agents cloned + authorship survives. ===
+	clonedWriter, ok := byHandle["writer"]
+	require.True(t, ok, "writer must clone (it authored on card A)")
+	clonedEditor, ok := byHandle["editor"]
+	require.True(t, ok, "editor must clone (it authored on card B) — an authoring agent must survive the freeze even when it isn't the sole mention path")
+	require.NotEqual(t, writer.ID, clonedWriter.ID)
+	require.NotEqual(t, editor.ID, clonedEditor.ID)
+
+	// Resolve cloned cards by title.
+	clonedCards, err := fs.q.ListTaskCardsForClone(ctx, newProj.ID)
+	require.NoError(t, err)
+	require.Len(t, clonedCards, 2)
+	cardByTitle := map[string]dbgen.TaskCard{}
+	for _, c := range clonedCards {
+		cardByTitle[c.Title] = c
+	}
+	clonedA, ok := cardByTitle["Card A"]
+	require.True(t, ok)
+	clonedB, ok := cardByTitle["Card B"]
+	require.True(t, ok)
+
+	msgsA, err := fs.q.ListMessagesByCard(ctx, clonedA.ID)
+	require.NoError(t, err)
+	msgsB, err := fs.q.ListMessagesByCard(ctx, clonedB.ID)
+	require.NoError(t, err)
+
+	// Card A: user + 2 agent messages. Card B: user + 1 agent message.
+	var agentMsgsA []dbgen.Message
+	for _, m := range msgsA {
+		if m.Role == "agent" {
+			agentMsgsA = append(agentMsgsA, m)
+		}
+	}
+	require.Len(t, agentMsgsA, 2, "card A's two agent messages must both clone")
+	for _, am := range agentMsgsA {
+		require.NotNil(t, am.AuthorAgentID, "cloned agent message must carry an author")
+		require.Equal(t, clonedWriter.ID, *am.AuthorAgentID, "authorship must resolve to the cloned writer via manifest @handle")
+	}
+
+	var agentMsgB *dbgen.Message
+	for i := range msgsB {
+		if msgsB[i].Role == "agent" {
+			agentMsgB = &msgsB[i]
+		}
+	}
+	require.NotNil(t, agentMsgB, "card B's agent message must clone")
+	require.NotNil(t, agentMsgB.AuthorAgentID)
+	require.Equal(t, clonedEditor.ID, *agentMsgB.AuthorAgentID, "card B authorship must resolve to the cloned editor")
+
+	// === Gap 2: the two agent messages on card A share ONE synthetic run. ===
+	require.NotNil(t, agentMsgsA[0].TaskRunID)
+	require.NotNil(t, agentMsgsA[1].TaskRunID)
+	require.Equal(t, *agentMsgsA[0].TaskRunID, *agentMsgsA[1].TaskRunID,
+		"both cloned agent messages from one source run-group must point at the SAME synthetic run")
+	sharedRun, err := fs.q.GetRun(ctx, *agentMsgsA[0].TaskRunID)
+	require.NoError(t, err)
+	require.Equal(t, "done", sharedRun.Status, "the shared synthetic run must be terminal")
+	require.False(t, sharedRun.SessionID.Valid, "the shared synthetic run must have no session")
+	var sharedMeta map[string]any
+	require.NoError(t, json.Unmarshal(sharedRun.Metadata, &sharedMeta))
+	require.Equal(t, true, sharedMeta["cloned_from_history"])
+	require.Equal(t, tgtRuntime, sharedRun.RuntimeID)
+
+	// Card A must have produced exactly ONE run (one RunGroup → one synthetic run).
+	runsCardA, err := fs.q.ListRunsByCard(ctx, clonedA.ID)
+	require.NoError(t, err)
+	require.Len(t, runsCardA, 1, "card A's one source run-group must collapse to one synthetic run")
+
+	// === Gap 3: multi-card ordering, no cross-card mixing. ===
+	// Card A's user message content matches A; B's matches B; and within card A
+	// the two agent messages preserve their source order (seq 1 before seq 2).
+	requireUserText := func(t *testing.T, m dbgen.Message, want string) {
+		t.Helper()
+		require.Equal(t, "user", m.Role)
+		var c map[string]any
+		require.NoError(t, json.Unmarshal(m.Content, &c))
+		require.Equal(t, want, c["text"])
+	}
+	requireAgentText := func(t *testing.T, m dbgen.Message, want string) {
+		t.Helper()
+		require.Equal(t, "agent", m.Role)
+		var c map[string]any
+		require.NoError(t, json.Unmarshal(m.Content, &c))
+		require.Equal(t, want, c["text"])
+	}
+
+	// Card A messages come back created_at-ordered: user, then agent seq1, seq2.
+	require.Len(t, msgsA, 3, "card A: user + 2 agent messages")
+	requireUserText(t, msgsA[0], "alpha @writer")
+	requireAgentText(t, msgsA[1], "writer-msg-1")
+	requireAgentText(t, msgsA[2], "writer-msg-2")
+
+	// Card B messages: user then agent — and the user content is B's, not A's.
+	require.Len(t, msgsB, 2, "card B: user + 1 agent message")
+	requireUserText(t, msgsB[0], "bravo @editor")
+	requireAgentText(t, msgsB[1], "editor-msg-1")
+
+	// Explicit no-cross-card-mixing: A never contains B's text and vice versa.
+	for _, m := range msgsA {
+		require.NotContains(t, string(m.Content), "bravo", "card A must not contain card B content")
+		require.NotContains(t, string(m.Content), "editor-msg", "card A must not contain card B content")
+	}
+	for _, m := range msgsB {
+		require.NotContains(t, string(m.Content), "alpha", "card B must not contain card A content")
+		require.NotContains(t, string(m.Content), "writer-msg", "card B must not contain card A content")
+	}
+}
