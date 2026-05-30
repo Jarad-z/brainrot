@@ -820,6 +820,12 @@ Cookie: brainrot_session=...
 | `GET /tasks/{id}/runs` | 任意 ws 成员 | `403` | run 历史，不含 agent_snapshot |
 | `POST /approvals/{id}/decide` | `owner` / `editor` | `403` | |
 | `DELETE /workspaces/{id}/members/me` | 任意成员（自助离开） | `403` / `409` | `403` 非成员；`409` 调用者是唯一 owner |
+| `POST /projects/{id}/publish` | `owner` / `editor` | `403` | 把 project 注册为 template |
+| `POST /templates/{id}/versions` | template 所属 ws 的 `owner` / `editor` | `403` / `409`(version 重复) | 冻结当前状态为新版本 |
+| `PATCH /templates/{id}/visibility` | template 所属 ws 的 `owner` / `editor` | `403` | 上架/下架全局市场 |
+| `GET /workspaces/{id}/templates` | 任意 ws 成员 | `403` | |
+| `GET /marketplace/projects`, `GET /marketplace/projects/{id}` | 任意已登录 | `401` / `404`(非公开) | 全局发现 |
+| `POST /workspaces/{id}/project-forks` | 目标 ws 的 `owner` / `editor` | `403` / `404`(template 非公开) | fork template 进来 |
 
 ## 错误模型
 
