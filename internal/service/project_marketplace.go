@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zhangtema/brainrot/internal/events"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
@@ -185,6 +187,176 @@ func (s *ProjectMarketplace) ListByWorkspace(ctx context.Context, wsID, callerID
 		return nil, err
 	}
 	return s.q.ListTemplatesByWorkspace(ctx, wsID)
+}
+
+// PublicTemplateView is the project-marketplace card / detail shape — minimum
+// disclosure, mirroring PublicAgentView. It surfaces enough to judge what a
+// template provides (agent count, card titles, each agent's capability NAMES +
+// descriptions) but NEVER the IP: no agent instructions, no hook bodies, no MCP
+// config, no skill / command / subagent CONTENT. Search (list) results leave the
+// heavy fields (AgentCount / CardTitles / Agents / Versions) empty — the detail
+// call (GetPublicTemplate) fills them by unmarshaling the latest manifest.
+type PublicTemplateView struct {
+	ID                 uuid.UUID  `json:"id"`
+	Name               string     `json:"name"`
+	Description        string     `json:"description"`
+	PublishedAt        *time.Time `json:"published_at,omitempty"`
+	PublisherID        uuid.UUID  `json:"publisher_id"`
+	PublisherName      string     `json:"publisher_name"`
+	PublisherAvatarURL *string    `json:"publisher_avatar_url,omitempty"`
+	AgentCount         int        `json:"agent_count"`
+	CardTitles         []string   `json:"card_titles"`
+	// Agents is the per-agent capability summary (names + descriptions only).
+	Agents []TemplateAgentSummary `json:"agents"`
+	// Versions is the published version history (newest first). Empty on the
+	// search/list projection.
+	Versions []TemplateVersionSummary `json:"versions,omitempty"`
+}
+
+// TemplateAgentSummary is the marketplace-safe projection of a manifest agent:
+// handle + name plus the NAME/DESCRIPTION of each skill / command / subagent.
+// Instructions, hook bodies, MCP config, and skill/command/subagent CONTENT are
+// deliberately absent — same IP boundary as PublicAgentView.
+type TemplateAgentSummary struct {
+	Handle    string              `json:"handle"`
+	Name      string              `json:"name"`
+	Skills    []PluginItemSummary `json:"skills"`
+	Commands  []PluginItemSummary `json:"commands"`
+	Subagents []PluginItemSummary `json:"subagents"`
+}
+
+// TemplateVersionSummary is a single published version, with no manifest body.
+type TemplateVersionSummary struct {
+	ID        uuid.UUID `json:"id"`
+	Version   string    `json:"version"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// SearchPublicTemplates returns paginated marketplace cards. An empty query
+// returns every public template ordered by published_at DESC. The list
+// projection is intentionally lean: it carries the publisher + id/name/
+// description/published_at only, leaving AgentCount / CardTitles / Agents /
+// Versions zero — the detail call (GetPublicTemplate) fills those by reading the
+// latest manifest, so search never has to unmarshal a manifest per row.
+func (s *ProjectMarketplace) SearchPublicTemplates(ctx context.Context, q string, limit, offset int32) ([]PublicTemplateView, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	var qarg pgtype.Text
+	if q != "" {
+		qarg = pgtype.Text{String: q, Valid: true}
+	}
+	rows, err := s.q.SearchPublicTemplates(ctx, dbgen.SearchPublicTemplatesParams{
+		Q: qarg, Lim: limit, Off: offset,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PublicTemplateView, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, PublicTemplateView{
+			ID:                 r.ID,
+			Name:               r.Name,
+			Description:        r.Description,
+			PublishedAt:        r.PublishedAt,
+			PublisherID:        r.PublisherID,
+			PublisherName:      r.PublisherName,
+			PublisherAvatarURL: textPtr(r.PublisherAvatarUrl),
+			CardTitles:         []string{},
+			Agents:             []TemplateAgentSummary{},
+		})
+	}
+	return out, nil
+}
+
+// GetPublicTemplate returns the marketplace detail view. Returns
+// ErrTemplateNotPublic if the template doesn't exist, is private, or is archived
+// (the query filters all three via WHERE visibility='public' AND archived=false).
+// It then enriches the view from the latest frozen manifest: agent count, card
+// titles, and each agent's capability summary (names + descriptions only). The
+// manifest read is best-effort — a missing/unparseable latest version yields an
+// empty capability summary rather than failing the whole call, so a freshly
+// published-but-not-yet-versioned template still renders.
+func (s *ProjectMarketplace) GetPublicTemplate(ctx context.Context, templateID uuid.UUID) (PublicTemplateView, error) {
+	row, err := s.q.GetPublicTemplate(ctx, templateID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return PublicTemplateView{}, ErrTemplateNotPublic
+		}
+		return PublicTemplateView{}, err
+	}
+
+	view := PublicTemplateView{
+		ID:                 row.ID,
+		Name:               row.Name,
+		Description:        row.Description,
+		PublishedAt:        row.PublishedAt,
+		PublisherID:        row.PublisherID,
+		PublisherName:      row.PublisherName,
+		PublisherAvatarURL: textPtr(row.PublisherAvatarUrl),
+		CardTitles:         []string{},
+		Agents:             []TemplateAgentSummary{},
+		Versions:           []TemplateVersionSummary{},
+	}
+
+	// Version history. Tolerate errors (leave Versions empty).
+	if vers, err := s.q.ListVersionsByTemplate(ctx, templateID); err == nil {
+		for _, v := range vers {
+			view.Versions = append(view.Versions, TemplateVersionSummary{
+				ID: v.ID, Version: v.Version, CreatedAt: v.CreatedAt,
+			})
+		}
+	}
+
+	// Capability summary from the latest frozen manifest. Best-effort: any
+	// failure (no latest version, fetch error, unmarshal error) leaves the
+	// summary empty rather than failing the call.
+	if row.LatestVersionID != nil {
+		if ver, err := s.q.GetProjectTemplateVersion(ctx, *row.LatestVersionID); err == nil {
+			var m TemplateManifest
+			if err := json.Unmarshal(ver.Manifest, &m); err == nil {
+				view.AgentCount = len(m.Agents)
+				for _, c := range m.Cards {
+					view.CardTitles = append(view.CardTitles, c.Title)
+				}
+				for _, a := range m.Agents {
+					view.Agents = append(view.Agents, TemplateAgentSummary{
+						Handle:    a.Handle,
+						Name:      a.Name,
+						Skills:    summarizeItems(a.Skills),
+						Commands:  summarizeItems(a.Commands),
+						Subagents: summarizeItems(a.Subagents),
+					})
+				}
+			}
+		}
+	}
+
+	return view, nil
+}
+
+// summarizeItems projects a skills/commands/subagents JSONB blob
+// ([{name, description?, content}, ...]) down to the marketplace-safe
+// {name, description} pairs. The CONTENT field is deliberately never read here,
+// so a misuse downstream can't leak it. Reuses marketplace.go's
+// pluginSummariesFromJSONB (same JSONB shape — protocol.SkillSpec /
+// CommandSpec / SubagentSpec). Null / parse error → empty slice (not nil) so the
+// JSON wire form is [] rather than null.
+func summarizeItems(raw json.RawMessage) []PluginItemSummary {
+	return pluginSummariesFromJSONB(raw)
+}
+
+// textPtr converts a nullable pgtype.Text into a *string (nil when not valid).
+// Mirrors the avatar conversion in marketplace.go's row→view mappers.
+func textPtr(t pgtype.Text) *string {
+	if !t.Valid {
+		return nil
+	}
+	v := t.String
+	return &v
 }
 
 // buildManifest freezes a project's structure, agents, and full chat history
