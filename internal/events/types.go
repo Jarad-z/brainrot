@@ -20,6 +20,7 @@ const (
 	TaskUpdated       = "task.updated"
 	MessageAppended   = "message.appended"
 	RunCompleted      = "run.completed"
+	TaskCallback      = "task.callback"
 	AssetAdded        = "asset.added"
 	AssetDeleted      = "asset.deleted"
 	ArtifactAdded     = "artifact.added"
