@@ -13,9 +13,49 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const createMainCard = `-- name: CreateMainCard :one
+INSERT INTO task_card (project_id, title, summary, sort_order, created_by, kind)
+VALUES ($1, $2, $3, $4, $5, 'main') RETURNING id, project_id, title, summary, status, sort_order, created_by, created_at, updated_at, done_at, kind, manager_agent_id, auto_callback
+`
+
+type CreateMainCardParams struct {
+	ProjectID uuid.UUID `json:"project_id"`
+	Title     string    `json:"title"`
+	Summary   string    `json:"summary"`
+	SortOrder float64   `json:"sort_order"`
+	CreatedBy uuid.UUID `json:"created_by"`
+}
+
+func (q *Queries) CreateMainCard(ctx context.Context, arg CreateMainCardParams) (TaskCard, error) {
+	row := q.db.QueryRow(ctx, createMainCard,
+		arg.ProjectID,
+		arg.Title,
+		arg.Summary,
+		arg.SortOrder,
+		arg.CreatedBy,
+	)
+	var i TaskCard
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Title,
+		&i.Summary,
+		&i.Status,
+		&i.SortOrder,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DoneAt,
+		&i.Kind,
+		&i.ManagerAgentID,
+		&i.AutoCallback,
+	)
+	return i, err
+}
+
 const createTaskCard = `-- name: CreateTaskCard :one
 INSERT INTO task_card (project_id, title, summary, sort_order, created_by)
-VALUES ($1, $2, $3, $4, $5) RETURNING id, project_id, title, summary, status, sort_order, created_by, created_at, updated_at, done_at
+VALUES ($1, $2, $3, $4, $5) RETURNING id, project_id, title, summary, status, sort_order, created_by, created_at, updated_at, done_at, kind, manager_agent_id, auto_callback
 `
 
 type CreateTaskCardParams struct {
@@ -46,6 +86,9 @@ func (q *Queries) CreateTaskCard(ctx context.Context, arg CreateTaskCardParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DoneAt,
+		&i.Kind,
+		&i.ManagerAgentID,
+		&i.AutoCallback,
 	)
 	return i, err
 }
@@ -59,8 +102,35 @@ func (q *Queries) DeleteTaskCard(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const getMainCardByProject = `-- name: GetMainCardByProject :one
+SELECT id, project_id, title, summary, status, sort_order, created_by, created_at, updated_at, done_at, kind, manager_agent_id, auto_callback FROM task_card
+ WHERE project_id = $1 AND kind = 'main'
+ LIMIT 1
+`
+
+func (q *Queries) GetMainCardByProject(ctx context.Context, projectID uuid.UUID) (TaskCard, error) {
+	row := q.db.QueryRow(ctx, getMainCardByProject, projectID)
+	var i TaskCard
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Title,
+		&i.Summary,
+		&i.Status,
+		&i.SortOrder,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DoneAt,
+		&i.Kind,
+		&i.ManagerAgentID,
+		&i.AutoCallback,
+	)
+	return i, err
+}
+
 const getTaskCard = `-- name: GetTaskCard :one
-SELECT id, project_id, title, summary, status, sort_order, created_by, created_at, updated_at, done_at FROM task_card WHERE id = $1
+SELECT id, project_id, title, summary, status, sort_order, created_by, created_at, updated_at, done_at, kind, manager_agent_id, auto_callback FROM task_card WHERE id = $1
 `
 
 func (q *Queries) GetTaskCard(ctx context.Context, id uuid.UUID) (TaskCard, error) {
@@ -77,12 +147,15 @@ func (q *Queries) GetTaskCard(ctx context.Context, id uuid.UUID) (TaskCard, erro
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DoneAt,
+		&i.Kind,
+		&i.ManagerAgentID,
+		&i.AutoCallback,
 	)
 	return i, err
 }
 
 const listTaskCardsByProject = `-- name: ListTaskCardsByProject :many
-SELECT t.id, t.project_id, t.title, t.summary, t.status, t.sort_order, t.created_by, t.created_at, t.updated_at, t.done_at,
+SELECT t.id, t.project_id, t.title, t.summary, t.status, t.sort_order, t.created_by, t.created_at, t.updated_at, t.done_at, t.kind, t.manager_agent_id, t.auto_callback,
        EXISTS (
          SELECT 1 FROM agent_task_queue q
          WHERE q.task_card_id = t.id
@@ -102,18 +175,21 @@ ORDER BY t.sort_order, t.created_at
 `
 
 type ListTaskCardsByProjectRow struct {
-	ID        uuid.UUID   `json:"id"`
-	ProjectID uuid.UUID   `json:"project_id"`
-	Title     string      `json:"title"`
-	Summary   string      `json:"summary"`
-	Status    string      `json:"status"`
-	SortOrder float64     `json:"sort_order"`
-	CreatedBy uuid.UUID   `json:"created_by"`
-	CreatedAt time.Time   `json:"created_at"`
-	UpdatedAt time.Time   `json:"updated_at"`
-	DoneAt    *time.Time  `json:"done_at"`
-	Busy      bool        `json:"busy"`
-	Agents    interface{} `json:"agents"`
+	ID             uuid.UUID   `json:"id"`
+	ProjectID      uuid.UUID   `json:"project_id"`
+	Title          string      `json:"title"`
+	Summary        string      `json:"summary"`
+	Status         string      `json:"status"`
+	SortOrder      float64     `json:"sort_order"`
+	CreatedBy      uuid.UUID   `json:"created_by"`
+	CreatedAt      time.Time   `json:"created_at"`
+	UpdatedAt      time.Time   `json:"updated_at"`
+	DoneAt         *time.Time  `json:"done_at"`
+	Kind           string      `json:"kind"`
+	ManagerAgentID *uuid.UUID  `json:"manager_agent_id"`
+	AutoCallback   bool        `json:"auto_callback"`
+	Busy           bool        `json:"busy"`
+	Agents         interface{} `json:"agents"`
 }
 
 func (q *Queries) ListTaskCardsByProject(ctx context.Context, projectID uuid.UUID) ([]ListTaskCardsByProjectRow, error) {
@@ -136,6 +212,9 @@ func (q *Queries) ListTaskCardsByProject(ctx context.Context, projectID uuid.UUI
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DoneAt,
+			&i.Kind,
+			&i.ManagerAgentID,
+			&i.AutoCallback,
 			&i.Busy,
 			&i.Agents,
 		); err != nil {
@@ -147,6 +226,54 @@ func (q *Queries) ListTaskCardsByProject(ctx context.Context, projectID uuid.UUI
 		return nil, err
 	}
 	return items, nil
+}
+
+const setMainCardManager = `-- name: SetMainCardManager :one
+UPDATE task_card
+   SET manager_agent_id = $2, updated_at = now()
+ WHERE id = $1 RETURNING id, project_id, title, summary, status, sort_order, created_by, created_at, updated_at, done_at, kind, manager_agent_id, auto_callback
+`
+
+type SetMainCardManagerParams struct {
+	ID             uuid.UUID  `json:"id"`
+	ManagerAgentID *uuid.UUID `json:"manager_agent_id"`
+}
+
+func (q *Queries) SetMainCardManager(ctx context.Context, arg SetMainCardManagerParams) (TaskCard, error) {
+	row := q.db.QueryRow(ctx, setMainCardManager, arg.ID, arg.ManagerAgentID)
+	var i TaskCard
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Title,
+		&i.Summary,
+		&i.Status,
+		&i.SortOrder,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DoneAt,
+		&i.Kind,
+		&i.ManagerAgentID,
+		&i.AutoCallback,
+	)
+	return i, err
+}
+
+const setTaskAutoCallback = `-- name: SetTaskAutoCallback :exec
+UPDATE task_card
+   SET auto_callback = $2, updated_at = now()
+ WHERE id = $1
+`
+
+type SetTaskAutoCallbackParams struct {
+	ID           uuid.UUID `json:"id"`
+	AutoCallback bool      `json:"auto_callback"`
+}
+
+func (q *Queries) SetTaskAutoCallback(ctx context.Context, arg SetTaskAutoCallbackParams) error {
+	_, err := q.db.Exec(ctx, setTaskAutoCallback, arg.ID, arg.AutoCallback)
+	return err
 }
 
 const updateTaskCardMeta = `-- name: UpdateTaskCardMeta :exec

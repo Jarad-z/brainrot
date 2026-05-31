@@ -273,16 +273,19 @@ type ProjectTemplateVersion struct {
 }
 
 type TaskCard struct {
-	ID        uuid.UUID  `json:"id"`
-	ProjectID uuid.UUID  `json:"project_id"`
-	Title     string     `json:"title"`
-	Summary   string     `json:"summary"`
-	Status    string     `json:"status"`
-	SortOrder float64    `json:"sort_order"`
-	CreatedBy uuid.UUID  `json:"created_by"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
-	DoneAt    *time.Time `json:"done_at"`
+	ID             uuid.UUID  `json:"id"`
+	ProjectID      uuid.UUID  `json:"project_id"`
+	Title          string     `json:"title"`
+	Summary        string     `json:"summary"`
+	Status         string     `json:"status"`
+	SortOrder      float64    `json:"sort_order"`
+	CreatedBy      uuid.UUID  `json:"created_by"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+	DoneAt         *time.Time `json:"done_at"`
+	Kind           string     `json:"kind"`
+	ManagerAgentID *uuid.UUID `json:"manager_agent_id"`
+	AutoCallback   bool       `json:"auto_callback"`
 }
 
 type UserRelationship struct {

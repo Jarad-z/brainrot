@@ -34,6 +34,7 @@ type Querier interface {
 	CreateApproval(ctx context.Context, arg CreateApprovalParams) (ApprovalRequest, error)
 	CreateAuthToken(ctx context.Context, arg CreateAuthTokenParams) (AuthToken, error)
 	CreateInstallToken(ctx context.Context, arg CreateInstallTokenParams) error
+	CreateMainCard(ctx context.Context, arg CreateMainCardParams) (TaskCard, error)
 	// Plugin CRUD =================================================================
 	CreatePlugin(ctx context.Context, arg CreatePluginParams) (Plugin, error)
 	// Plugin install ==============================================================
@@ -78,6 +79,7 @@ type Querier interface {
 	// Used by mention validation: resolve "@handle" within a workspace to an install row
 	// where COALESCE(alias_handle, source_agent.handle) = $2.
 	GetInstallByAliasInWorkspace(ctx context.Context, arg GetInstallByAliasInWorkspaceParams) (GetInstallByAliasInWorkspaceRow, error)
+	GetMainCardByProject(ctx context.Context, projectID uuid.UUID) (TaskCard, error)
 	GetMemberRole(ctx context.Context, arg GetMemberRoleParams) (string, error)
 	GetMessage(ctx context.Context, id uuid.UUID) (Message, error)
 	GetMessagesBefore(ctx context.Context, arg GetMessagesBeforeParams) ([]DirectMessage, error)
@@ -200,11 +202,13 @@ type Querier interface {
 	SearchPublicTemplates(ctx context.Context, arg SearchPublicTemplatesParams) ([]SearchPublicTemplatesRow, error)
 	SetAgentPluginEnabled(ctx context.Context, arg SetAgentPluginEnabledParams) error
 	SetArtifactExcluded(ctx context.Context, arg SetArtifactExcludedParams) error
+	SetMainCardManager(ctx context.Context, arg SetMainCardManagerParams) (TaskCard, error)
 	SetRelationshipAccepted(ctx context.Context, arg SetRelationshipAcceptedParams) error
 	SetRunAwaitingApproval(ctx context.Context, id uuid.UUID) error
 	SetRunRunning(ctx context.Context, id uuid.UUID) error
 	SetRunRunningFromApproval(ctx context.Context, id uuid.UUID) error
 	SetRuntimeOnline(ctx context.Context, arg SetRuntimeOnlineParams) error
+	SetTaskAutoCallback(ctx context.Context, arg SetTaskAutoCallbackParams) error
 	SetTemplateLatestVersion(ctx context.Context, arg SetTemplateLatestVersionParams) error
 	SetTemplateVisibility(ctx context.Context, arg SetTemplateVisibilityParams) error
 	SweepStaleRuns(ctx context.Context) ([]SweepStaleRunsRow, error)

@@ -41,3 +41,22 @@ UPDATE task_card
 
 -- name: DeleteTaskCard :exec
 DELETE FROM task_card WHERE id = $1;
+
+-- name: GetMainCardByProject :one
+SELECT * FROM task_card
+ WHERE project_id = $1 AND kind = 'main'
+ LIMIT 1;
+
+-- name: CreateMainCard :one
+INSERT INTO task_card (project_id, title, summary, sort_order, created_by, kind)
+VALUES ($1, $2, $3, $4, $5, 'main') RETURNING *;
+
+-- name: SetMainCardManager :one
+UPDATE task_card
+   SET manager_agent_id = $2, updated_at = now()
+ WHERE id = $1 RETURNING *;
+
+-- name: SetTaskAutoCallback :exec
+UPDATE task_card
+   SET auto_callback = $2, updated_at = now()
+ WHERE id = $1;

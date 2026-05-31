@@ -397,7 +397,7 @@ func (q *Queries) InsertHistoricalRun(ctx context.Context, arg InsertHistoricalR
 }
 
 const listTaskCardsForClone = `-- name: ListTaskCardsForClone :many
-SELECT id, project_id, title, summary, status, sort_order, created_by, created_at, updated_at, done_at FROM task_card WHERE project_id = $1 ORDER BY sort_order, created_at
+SELECT id, project_id, title, summary, status, sort_order, created_by, created_at, updated_at, done_at, kind, manager_agent_id, auto_callback FROM task_card WHERE project_id = $1 ORDER BY sort_order, created_at
 `
 
 // Raw task_card rows (no busy/agents enrichment) ordered for deterministic
@@ -423,6 +423,9 @@ func (q *Queries) ListTaskCardsForClone(ctx context.Context, projectID uuid.UUID
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DoneAt,
+			&i.Kind,
+			&i.ManagerAgentID,
+			&i.AutoCallback,
 		); err != nil {
 			return nil, err
 		}
