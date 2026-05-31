@@ -107,6 +107,11 @@ func (s *Run) Complete(ctx context.Context, runID uuid.UUID, status, errStr, ses
 	if status == "done" {
 		s.promoteQueued(ctx, run)
 	}
+	// Auto-callback: a normal sub-card flagged auto_callback fires a cross-card
+	// callback to the project's main card on any terminal status.
+	if card, err := s.q.GetTaskCard(ctx, run.TaskCardID); err == nil && card.AutoCallback && card.Kind == "normal" {
+		s.triggerCrossCardCallback(ctx, run, status, 0)
+	}
 	return nil
 }
 

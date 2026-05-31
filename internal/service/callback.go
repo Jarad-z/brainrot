@@ -1,10 +1,14 @@
 package service
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/zhangtema/brainrot/internal/events"
+	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
 // callbackInput is the queryable data assembled server-side for a cross-card
@@ -71,5 +75,75 @@ func buildCallbackContent(in callbackInput) map[string]any {
 		"child_card_id":  in.ChildCardID.String(),
 		"run_id":         in.RunID.String(),
 		"status":         in.Status,
+	}
+}
+
+const maxCallbackDepth = 3
+
+// triggerCrossCardCallback posts a role='system' callback message to the
+// project's main card after a normal sub-card run reaches a terminal state.
+// No-op when: the card is itself a main card, no main card exists (legacy
+// projects predating the migration), or the depth ceiling is hit. Errors are
+// swallowed — a callback failure must never fail the run completion.
+func (s *Run) triggerCrossCardCallback(ctx context.Context, run dbgen.AgentTaskQueue, status string, depth int) {
+	if depth > maxCallbackDepth {
+		return
+	}
+	card, err := s.q.GetTaskCard(ctx, run.TaskCardID)
+	if err != nil {
+		return
+	}
+	if card.Kind == "main" {
+		return // main card completions never callback (no self-loop)
+	}
+	main, err := s.q.GetMainCardByProject(ctx, card.ProjectID)
+	if err != nil {
+		return // legacy project with no main card → no callback
+	}
+	if main.ManagerAgentID == nil {
+		return
+	}
+
+	lastText := ""
+	if status == "done" {
+		runIDForQuery := run.ID
+		if raw, err := s.q.GetLastAssistantTextForRun(ctx, &runIDForQuery); err == nil {
+			var c struct {
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(raw, &c)
+			lastText = c.Text
+		}
+	}
+	errText := ""
+	if status == "failed" && run.Error.Valid {
+		errText = run.Error.String
+	}
+
+	content := buildCallbackContent(callbackInput{
+		Status:      status,
+		ChildCardID: card.ID,
+		RunID:       run.ID,
+		Depth:       depth + 1,
+		ChildTitle:  card.Title,
+		LastText:    lastText,
+		ErrText:     errText,
+	})
+	cb, _ := json.Marshal(content)
+
+	if _, err := s.q.InsertSystemMessage(ctx, dbgen.InsertSystemMessageParams{
+		TaskCardID: main.ID,
+		Content:    cb,
+	}); err != nil {
+		return
+	}
+
+	if s.bus != nil {
+		s.bus.Publish(events.Event{
+			Type: events.TaskCallback, Scope: "task", ID: main.ID,
+			Payload: map[string]any{
+				"child_card_id": card.ID, "run_id": run.ID, "status": status,
+			},
+		})
 	}
 }

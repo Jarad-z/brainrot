@@ -57,3 +57,9 @@ UPDATE message
          COALESCE(metadata->'promoted_agents', '[]'::jsonb) || to_jsonb(sqlc.arg(agent_id)::text)
        )
  WHERE id = $1;
+
+-- name: GetLastAssistantTextForRun :one
+SELECT content FROM message
+ WHERE task_run_id = $1 AND role = 'agent'
+ ORDER BY seq DESC NULLS LAST, created_at DESC
+ LIMIT 1;

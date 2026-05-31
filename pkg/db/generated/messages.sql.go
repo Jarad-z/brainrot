@@ -44,6 +44,20 @@ func (q *Queries) ClearMessageQueued(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const getLastAssistantTextForRun = `-- name: GetLastAssistantTextForRun :one
+SELECT content FROM message
+ WHERE task_run_id = $1 AND role = 'agent'
+ ORDER BY seq DESC NULLS LAST, created_at DESC
+ LIMIT 1
+`
+
+func (q *Queries) GetLastAssistantTextForRun(ctx context.Context, taskRunID *uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getLastAssistantTextForRun, taskRunID)
+	var content []byte
+	err := row.Scan(&content)
+	return content, err
+}
+
 const getMessage = `-- name: GetMessage :one
 SELECT id, task_card_id, role, author_user_id, author_agent_id, content, task_run_id, seq, metadata, created_at FROM message WHERE id = $1
 `
