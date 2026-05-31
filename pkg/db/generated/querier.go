@@ -80,6 +80,7 @@ type Querier interface {
 	// where COALESCE(alias_handle, source_agent.handle) = $2.
 	GetInstallByAliasInWorkspace(ctx context.Context, arg GetInstallByAliasInWorkspaceParams) (GetInstallByAliasInWorkspaceRow, error)
 	GetLastAssistantTextForRun(ctx context.Context, taskRunID *uuid.UUID) ([]byte, error)
+	GetLatestTerminalRunForCard(ctx context.Context, taskCardID uuid.UUID) (AgentTaskQueue, error)
 	GetMainCardByProject(ctx context.Context, projectID uuid.UUID) (TaskCard, error)
 	GetMemberRole(ctx context.Context, arg GetMemberRoleParams) (string, error)
 	GetMessage(ctx context.Context, id uuid.UUID) (Message, error)

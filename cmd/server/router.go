@@ -145,6 +145,7 @@ func newRouter(d Deps) *chi.Mux {
 			r.Get("/tasks/{task_id}", th.Get)
 			r.Patch("/tasks/{task_id}", th.Patch)
 			r.Post("/tasks/{task_id}/cancel-run", th.CancelRun)
+			r.Post("/tasks/{task_id}/callback", th.Callback)
 			r.Get("/tasks/{task_id}/messages", gh.ListTaskMessagesPaged)
 			r.Post("/tasks/{task_id}/messages", mh.Append)
 			r.Get("/tasks/{task_id}/artifacts", gh.ListTaskArtifacts)

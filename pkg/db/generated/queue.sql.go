@@ -176,6 +176,36 @@ func (q *Queries) FinishRun(ctx context.Context, arg FinishRunParams) error {
 	return err
 }
 
+const getLatestTerminalRunForCard = `-- name: GetLatestTerminalRunForCard :one
+SELECT id, workspace_id, task_card_id, agent_id, runtime_id, trigger_message_id, session_id, agent_snapshot, status, error, metadata, created_at, claimed_at, started_at, finished_at FROM agent_task_queue
+ WHERE task_card_id = $1 AND status IN ('done','failed','canceled')
+ ORDER BY finished_at DESC NULLS LAST
+ LIMIT 1
+`
+
+func (q *Queries) GetLatestTerminalRunForCard(ctx context.Context, taskCardID uuid.UUID) (AgentTaskQueue, error) {
+	row := q.db.QueryRow(ctx, getLatestTerminalRunForCard, taskCardID)
+	var i AgentTaskQueue
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.TaskCardID,
+		&i.AgentID,
+		&i.RuntimeID,
+		&i.TriggerMessageID,
+		&i.SessionID,
+		&i.AgentSnapshot,
+		&i.Status,
+		&i.Error,
+		&i.Metadata,
+		&i.CreatedAt,
+		&i.ClaimedAt,
+		&i.StartedAt,
+		&i.FinishedAt,
+	)
+	return i, err
+}
+
 const getRun = `-- name: GetRun :one
 SELECT id, workspace_id, task_card_id, agent_id, runtime_id, trigger_message_id, session_id, agent_snapshot, status, error, metadata, created_at, claimed_at, started_at, finished_at FROM agent_task_queue WHERE id = $1
 `

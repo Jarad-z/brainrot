@@ -64,3 +64,9 @@ UPDATE agent_task_queue q
    AND r.online = false
    AND q.status IN ('claimed','running','awaiting_approval')
 RETURNING q.id, q.task_card_id, q.workspace_id;
+
+-- name: GetLatestTerminalRunForCard :one
+SELECT * FROM agent_task_queue
+ WHERE task_card_id = $1 AND status IN ('done','failed','canceled')
+ ORDER BY finished_at DESC NULLS LAST
+ LIMIT 1;

@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/google/uuid"
@@ -187,4 +189,86 @@ func (s *Task) CancelActiveRun(ctx context.Context, caller, taskID uuid.UUID) (r
 		return uuid.Nil, uuid.Nil, err
 	}
 	return r.ID, r.RuntimeID, nil
+}
+
+// SetAutoCallback toggles whether this card's run completions auto-post a
+// cross-card callback to the project's main card. RBAC: owner/editor.
+func (s *Task) SetAutoCallback(ctx context.Context, caller, taskID uuid.UUID, on bool) error {
+	card, err := s.q.GetTaskCard(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	p, err := s.proj.Get(ctx, caller, card.ProjectID)
+	if err != nil {
+		return err
+	}
+	if err := s.ws.requireRole(ctx, p.WorkspaceID, caller, RoleOwner, RoleEditor); err != nil {
+		return err
+	}
+	return s.q.SetTaskAutoCallback(ctx, dbgen.SetTaskAutoCallbackParams{ID: taskID, AutoCallback: on})
+}
+
+// FireManualCallback posts a cross-card callback for this card's latest terminal
+// run into the project's main card (the "回调 Jeff" button). RBAC: owner/editor.
+func (s *Task) FireManualCallback(ctx context.Context, caller, taskID uuid.UUID) error {
+	card, err := s.q.GetTaskCard(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	p, err := s.proj.Get(ctx, caller, card.ProjectID)
+	if err != nil {
+		return err
+	}
+	if err := s.ws.requireRole(ctx, p.WorkspaceID, caller, RoleOwner, RoleEditor); err != nil {
+		return err
+	}
+	if card.Kind == "main" {
+		return errors.New("cannot callback from a main card")
+	}
+	main, err := s.q.GetMainCardByProject(ctx, card.ProjectID)
+	if err != nil {
+		return errors.New("project has no main card")
+	}
+	if main.ManagerAgentID == nil {
+		return errors.New("main card has no manager")
+	}
+	run, err := s.q.GetLatestTerminalRunForCard(ctx, taskID)
+	if err != nil {
+		return errors.New("no completed run on this card")
+	}
+	lastText := ""
+	if run.Status == "done" {
+		rid := run.ID
+		if raw, err := s.q.GetLastAssistantTextForRun(ctx, &rid); err == nil {
+			var c struct {
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(raw, &c)
+			lastText = c.Text
+		}
+	}
+	errText := ""
+	if run.Status == "failed" && run.Error.Valid {
+		errText = run.Error.String
+	}
+	content := buildCallbackContent(callbackInput{
+		Status:      run.Status,
+		ChildCardID: card.ID,
+		RunID:       run.ID,
+		Depth:       1,
+		ChildTitle:  card.Title,
+		LastText:    lastText,
+		ErrText:     errText,
+	})
+	cb, _ := json.Marshal(content)
+	if _, err := s.q.InsertSystemMessage(ctx, dbgen.InsertSystemMessageParams{TaskCardID: main.ID, Content: cb}); err != nil {
+		return err
+	}
+	if s.bus != nil {
+		s.bus.Publish(events.Event{
+			Type: events.TaskCallback, Scope: "task", ID: main.ID,
+			Payload: map[string]any{"child_card_id": card.ID, "run_id": run.ID, "status": run.Status},
+		})
+	}
+	return nil
 }

@@ -64,9 +64,10 @@ func (h *TaskHandler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 type patchTaskReq struct {
-	Status  *string `json:"status,omitempty"`
-	Title   *string `json:"title,omitempty"`
-	Summary *string `json:"summary,omitempty"`
+	Status       *string `json:"status,omitempty"`
+	Title        *string `json:"title,omitempty"`
+	Summary      *string `json:"summary,omitempty"`
+	AutoCallback *bool   `json:"auto_callback,omitempty"`
 }
 
 func (h *TaskHandler) Patch(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +89,28 @@ func (h *TaskHandler) Patch(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+	}
+	if req.AutoCallback != nil {
+		if err := h.Svc.SetAutoCallback(r.Context(), caller, id, *req.AutoCallback); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Callback handles POST /tasks/{task_id}/callback — manually posts a cross-card
+// callback for the card's latest terminal run into the project's main card.
+func (h *TaskHandler) Callback(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "task_id"))
+	if err != nil {
+		http.Error(w, "bad task_id", http.StatusBadRequest)
+		return
+	}
+	caller := middleware.MustUserID(r.Context())
+	if err := h.Svc.FireManualCallback(r.Context(), caller, id); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
