@@ -381,15 +381,24 @@ PATCH /api/v1/tasks/{task_id}
 {
   "status":  "open" | "in_progress" | "done" | "blocked" | "archived",  // optional
   "title":   "<new title>",                                              // optional; rejected if empty after trim
-  "summary": "<new summary>"                                             // optional; "" is allowed (clears the field)
+  "summary": "<new summary>",                                            // optional; "" is allowed (clears the field)
+  "auto_callback": true | false                                          // optional; toggles cross-card auto-callback for this card
 }
 → 204
-// 三组字段都是可选；客户端只需要带要改的字段。status 与 title/summary
-// 可以同时下发：服务端会先应用 status 再应用 title/summary。
+// 四组字段都是可选；客户端只需要带要改的字段。status 与 title/summary
+// 可以同时下发：服务端会先应用 status 再应用 title/summary，最后应用 auto_callback。
 // title/summary 走的 sqlc 是 UpdateTaskCardMeta，nil 字段保持原值。
+// auto_callback=true 时，该卡的 run 完成会自动向本 project 的 main 卡发跨卡回调（见下）。
 
 POST /api/v1/tasks/{task_id}/cancel-run
 → 204             // 取消该任务卡当前活跃的 run（若有）
+
+POST /api/v1/tasks/{task_id}/callback
+→ 204             // 手动跨卡回调（"回调 Jeff" 按钮）
+// 取该卡最新的终态 run（done/failed/canceled），向本 project 的 main 卡 append 一条
+// role='system' 的 BRAINROT_CALLBACK 消息（含 run 状态 + 子卡 agent 最后那段话 + 深链），
+// 唤醒 main 卡里的 Jeff 聚合。鉴权 owner/editor。
+// 400 情形：该卡无终态 run；该卡本身是 main 卡；本 project 无 main 卡 / main 卡无 manager。
 ```
 
 **`cancel-run` 语义（重要）**：
@@ -633,6 +642,7 @@ Cookie: brainrot_session=...
 | `task.updated` | `project` | 状态/字段变更 | `task`: TaskCard |
 | `message.appended` | `task` | 用户/agent 消息新增 | `message`: Message, `runs`: EnqueuedRun[]（user）或 `message_id`+`seq`+`content`（agent） |
 | `run.completed` | `task` | run 终止 | `run_id`, `status` (`done`/`failed`/`canceled`), `error` |
+| `task.callback` | `task` | 跨卡回调落到 main 卡 | `child_card_id`, `run_id`, `status`；scope 的 `id` 是 **main 卡** id。子卡 run 完成后服务端把回调系统消息 append 到 main 卡时发出，前端可用来提示"Jeff 收到了一个回调"。 |
 | `approval.requested` | `task` | 新审批请求 | `approval_id`, `run_id`, `tool_name`, `tool_input`, `expires_at`, `agent_id`, `agent_handle` |
 | `approval.decided` | `task` | 审批决策 | `approval_id`, `decision`, `note` |
 | `asset.added` | `project` | 项目资产上传完成 | `asset`: Asset |
@@ -704,6 +714,9 @@ Cookie: brainrot_session=...
   created_by: string,
   created_at: string, updated_at: string,
   done_at: string | null,
+  kind: "main" | "normal",            // "main" = 本 project 自动创建的总管卡（住 Jeff）；"normal" = 普通卡。每 project 恰好一张 main 卡，随 project 自动创建，不可删。
+  manager_agent_id: string | null,    // 仅 main 卡非空：本卡的内置 Jeff agent uuid（跨卡回调要唤醒的对象）。normal 卡为 null。
+  auto_callback: boolean,             // true = 本卡 run 完成时自动向本 project 的 main 卡发跨卡回调。
   busy: boolean,             // 只在 list 接口返回；true = 该卡有 pending/claimed/running/awaiting_approval 的 run
   agents: string[]           // 只在 list 接口返回；该卡历史上派过工的所有 agent uuid（DISTINCT，来自 agent_task_queue）。空数组 = 尚未触发过任何 agent。前端用这个字段渲染任务卡底部的 agent 头像组。
 }
@@ -812,6 +825,7 @@ Cookie: brainrot_session=...
 | `GET /projects/{id}/assets` | 任意 ws 成员 | `403` | |
 | `PATCH /tasks/{id}` (status / title / summary) | `owner` / `editor` | `403` | |
 | `POST /tasks/{id}/cancel-run` | `owner` / `editor` | `403` | |
+| `POST /tasks/{id}/callback` | `owner` / `editor` | `403` | 跨卡回调 Jeff |
 | `GET /tasks/{id}/messages` | 任意 ws 成员 | `403` | |
 | `POST /tasks/{id}/messages` | `owner` / `editor` | `403` | 触发 agent |
 | `GET /tasks/{id}/artifacts` | 任意 ws 成员 | `403` | |
@@ -912,6 +926,7 @@ GET    /api/v1/projects/{project_id}/assets
 
 PATCH  /api/v1/tasks/{task_id}
 POST   /api/v1/tasks/{task_id}/cancel-run
+POST   /api/v1/tasks/{task_id}/callback
 GET    /api/v1/tasks/{task_id}/messages
 POST   /api/v1/tasks/{task_id}/messages
 GET    /api/v1/tasks/{task_id}/artifacts
