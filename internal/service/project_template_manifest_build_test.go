@@ -48,13 +48,27 @@ func TestBuildManifest_FromProject(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, m.Agents, 1)
 	require.Equal(t, "writer", m.Agents[0].Handle)
-	require.Len(t, m.Cards, 1)
-	require.Equal(t, "open", m.Cards[0].Status)
-	require.Len(t, m.Cards[0].Messages, 1) // the user message
+
+	// Project.Create auto-provisions a kind='main' card (titled "<name> · 总管"
+	// holding built-in Jeff). It snapshots into the manifest with no messages, so
+	// filter it out and assert on the card this test actually created.
+	var userCard *ManifestCard
+	mainCards := 0
+	for i := range m.Cards {
+		if strings.HasSuffix(m.Cards[i].Title, "· 总管") {
+			mainCards++
+			continue
+		}
+		userCard = &m.Cards[i]
+	}
+	require.Equal(t, 1, mainCards, "exactly one auto-created main card")
+	require.NotNil(t, userCard, "the test's own card must be in the manifest")
+	require.Equal(t, "open", userCard.Status)
+	require.Len(t, userCard.Messages, 1) // the user message
 
 	// The user message's mentions must be remapped from uuid -> "writer".
 	var uc map[string]any
-	require.NoError(t, json.Unmarshal(m.Cards[0].Messages[0].Content, &uc))
+	require.NoError(t, json.Unmarshal(userCard.Messages[0].Content, &uc))
 	mentions, _ := uc["mentions"].([]any)
 	require.Len(t, mentions, 1)
 	require.Equal(t, "writer", mentions[0])

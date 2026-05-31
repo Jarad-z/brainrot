@@ -35,9 +35,17 @@ func TestTask_CreateAndStatus(t *testing.T) {
 
 	rows, err := tkS.List(ctx, u.ID, p.ID)
 	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.Equal(t, "done", rows[0].Status)
-	require.False(t, rows[0].Busy)
+	// Project.Create auto-provisions a kind='main' card (the "· 总管" card holding
+	// built-in Jeff). Filter it out so we assert on the card this test created.
+	var normal []dbgen.ListTaskCardsByProjectRow
+	for _, r := range rows {
+		if r.Kind == "normal" {
+			normal = append(normal, r)
+		}
+	}
+	require.Len(t, normal, 1)
+	require.Equal(t, "done", normal[0].Status)
+	require.False(t, normal[0].Busy)
 }
 
 func TestTask_ViewerCannotCreate(t *testing.T) {

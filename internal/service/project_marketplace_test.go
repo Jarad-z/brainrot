@@ -5,6 +5,7 @@ package service_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -238,6 +239,23 @@ func (fs forkServices) makePublicTemplate(t *testing.T, ctx context.Context, pro
 	return tpl.ID
 }
 
+// nonManagerCards drops the auto-created project main card from a cloned card
+// list. Project.Create provisions one kind='main' card titled "<name> · 总管"
+// holding built-in Jeff; that card snapshots into the template and forks (it
+// comes back kind='normal' in the fork — re-establishing main-ness is a
+// separate follow-up). The fork tests assert on the user-authored cards, so we
+// filter the manager card by its "· 总管" title suffix.
+func nonManagerCards(cards []dbgen.TaskCard) []dbgen.TaskCard {
+	out := make([]dbgen.TaskCard, 0, len(cards))
+	for _, c := range cards {
+		if strings.HasSuffix(c.Title, "· 总管") {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // countForks reads project_fork directly (no generated reader for it) and
 // returns how many fork rows point at the given target project.
 func countForks(t *testing.T, ctx context.Context, pool *pgxpool.Pool, targetProjID uuid.UUID) int {
@@ -316,9 +334,13 @@ func TestForkTemplate_FullRoundTrip(t *testing.T) {
 	require.NotNil(t, newWriter.RuntimeID)
 	require.Equal(t, tgtRuntime, *newWriter.RuntimeID, "cloned agent must bind to target's runtime")
 
-	// One cloned card.
-	cards, err := fs.q.ListTaskCardsForClone(ctx, newProj.ID)
+	// One cloned card. The source project's auto-created main card ("· 总管")
+	// also snapshots and forks (it comes back as kind='normal' in the fork —
+	// re-establishing main-ness is a separate follow-up), so filter it out to
+	// assert on the user-authored card this test cares about.
+	allCards, err := fs.q.ListTaskCardsForClone(ctx, newProj.ID)
 	require.NoError(t, err)
+	cards := nonManagerCards(allCards)
 	require.Len(t, cards, 1)
 	require.Equal(t, "Write the report", cards[0].Title)
 	require.Equal(t, "open", cards[0].Status, "cloned cards start open")
@@ -407,8 +429,9 @@ func TestForkTemplate_BindingPaths(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, zeroAgents, 1)
 	require.Nil(t, zeroAgents[0].RuntimeID, "0-runtime fork must leave cloned agents unbound")
-	zeroCards, err := fs.q.ListTaskCardsForClone(ctx, zeroProj.ID)
+	zeroAllCards, err := fs.q.ListTaskCardsForClone(ctx, zeroProj.ID)
 	require.NoError(t, err)
+	zeroCards := nonManagerCards(zeroAllCards)
 	require.Len(t, zeroCards, 1)
 	zeroMsgs, err := fs.q.ListMessagesByCard(ctx, zeroCards[0].ID)
 	require.NoError(t, err)
@@ -512,8 +535,9 @@ func TestForkTemplate_HandleConflict(t *testing.T) {
 	require.Equal(t, "writer-2", cloned.Handle, "cloned handle must be suffixed past the conflict")
 
 	// The cloned card's mention must point at writer-2, NOT the pre-existing writer.
-	cards, err := fs.q.ListTaskCardsForClone(ctx, newProj.ID)
+	allCards, err := fs.q.ListTaskCardsForClone(ctx, newProj.ID)
 	require.NoError(t, err)
+	cards := nonManagerCards(allCards)
 	require.Len(t, cards, 1)
 	msgs, err := fs.q.ListMessagesByCard(ctx, cards[0].ID)
 	require.NoError(t, err)
@@ -569,8 +593,9 @@ func TestForkedHistoryIsInert(t *testing.T) {
 	newProj, err := fs.pm.ForkTemplate(ctx, tplID, tgtWS.ID, tgtOwner, nil)
 	require.NoError(t, err)
 
-	cards, err := fs.q.ListTaskCardsForClone(ctx, newProj.ID)
+	allCards, err := fs.q.ListTaskCardsForClone(ctx, newProj.ID)
 	require.NoError(t, err)
+	cards := nonManagerCards(allCards)
 	require.Len(t, cards, 1)
 	forkedCardID := cards[0].ID
 
@@ -710,9 +735,11 @@ func TestForkedAuthorshipAndOrdering(t *testing.T) {
 	require.NotEqual(t, writer.ID, clonedWriter.ID)
 	require.NotEqual(t, editor.ID, clonedEditor.ID)
 
-	// Resolve cloned cards by title.
-	clonedCards, err := fs.q.ListTaskCardsForClone(ctx, newProj.ID)
+	// Resolve cloned cards by title. (The auto-created "· 总管" main card also
+	// forks but is irrelevant here, so filter it out before counting.)
+	allClonedCards, err := fs.q.ListTaskCardsForClone(ctx, newProj.ID)
 	require.NoError(t, err)
+	clonedCards := nonManagerCards(allClonedCards)
 	require.Len(t, clonedCards, 2)
 	cardByTitle := map[string]dbgen.TaskCard{}
 	for _, c := range clonedCards {
