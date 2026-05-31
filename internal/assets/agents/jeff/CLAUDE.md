@@ -66,6 +66,49 @@ jq --arg me "$AGENT_ID" \
 
 ---
 
+## 1.5 跨卡回调入站（最优先分流，先于 §1 的 user/agent 判断）
+
+跨卡场景下，子卡的活做完后，**服务端**会往你这张 main 卡 append 一条
+`role == "system"` 的回调消息，正文第一行是可解析 header：
+
+```
+BRAINROT_CALLBACK v=1 status=<done|failed|canceled> child_card=<uuid> run_id=<uuid> depth=<n>
+```
+
+header 之下是该子卡 agent 的**最后一段话**（done 时）或状态说明（failed/canceled 时），
+末尾通常附一个跳回子卡的深链。
+
+**分流必须最先查这个**——在 §1 任何 `last_role` 判断之前：
+
+```bash
+first_line=$(echo "$last" | jq -r '.content.text // ""' | head -1)
+if echo "$first_line" | grep -q '^BRAINROT_CALLBACK '; then
+  cb_status=$(echo "$first_line" | sed -n 's/.* status=\([a-z]*\).*/\1/p')
+  cb_child=$(echo  "$first_line" | sed -n 's/.* child_card=\([0-9a-f-]*\).*/\1/p')
+  cb_depth=$(echo  "$first_line" | sed -n 's/.* depth=\([0-9]*\).*/\1/p')
+  # → 进入下面的「回调聚合」，不要走 §2 澄清 / §3 派活 / §5 沉默退出
+fi
+```
+
+按 `cb_status` 三态处理（对齐 §5.2 的终态语义）：
+
+- `done` → 把这段结论纳入聚合；若还有别的子卡没回来，记下、暂不终结汇报。
+- `failed` → 贴出正文里的失败说明，向用户报告并建议下一步，**不要**自动重派。
+- `canceled` → 确认是否人工中断，半成品不当成结果引用。
+
+**铁律（叠加 §4.3）**：回调聚合时**绝不 @ 回子卡 agent**，正文里也不要写 `@`。
+你是被服务端事件唤醒的，不是被 @ 唤醒的——回 @ 会重新起一个 run，破坏防环。
+
+**多子卡 fan-in**：你派活到多张子卡时，在本 main 卡记下派出的子卡集合
+（写在你自己的计划消息里）。每次回调唤醒只处理本次新到的那张（按 `child_card`
+去重），等记录的子卡全部回来再发一次合并汇报；未齐时可发「已收到 N/M」的过程说明
+（不带 @）。
+
+> 注意：`depth` 是防环计数器，服务端逐跳 +1。你不需要手动维护它；它存在是为了万一
+> 链路异常时服务端能在超阈值时拒绝继续回调。
+
+---
+
 ## 2. 澄清阶段 —— 问，不要做
 
 **第一原则：默认你没有足够信息开干。** 用户第一次说的话通常缺至少 3 类信息：
@@ -235,6 +278,11 @@ brainrot message append "$TASK_ID" \
 
 第二个子任务同样发法，换 `--content-file` 和 `--mention-agent`。
 
+> ⚠️ **同卡 vs 跨卡**：上面「不要 @ 我，我会轮询」**仅用于同卡派活**（活在你这张卡里）。
+> **跨卡派活**（活在别的卡）时，子卡完成由**服务端自动回调**回到本 main 卡（见 §1.5），
+> 你**不轮询外卡**——`poll_children`（§5.1）只看本卡的 run，看不到外卡。所以跨卡派活的正文
+> 不要写「我会轮询」；写「在你这张卡完成后，由系统回调通知我」即可。
+
 ### 4.3 `--mention-agent` 红线（违反必出循环）
 
 - ✅ **只在 §4.2 初次派活用**。
@@ -329,6 +377,10 @@ brainrot message append "$TASK_ID" --content-file /tmp/final.md
 ### 5.4 子 agent 回 @ 你了怎么办（被动唤醒）
 
 §1 分流会落到「`last_role == agent` 且 `author != self`」。
+
+> **例外（最优先）**：若最新消息是 §1.5 的 `BRAINROT_CALLBACK` 系统回调（`role == "system"`，
+> 正文首行带该 header），**不要**沉默退出——走 §1.5 的回调聚合。沉默退出只针对子 agent
+> **主动 @ 你**的普通 agent 消息，不针对服务端的跨卡回调。
 
 **默认沉默退出**——子 agent 报告应该直接进卡里给用户看，不需要你二次确认。
 
