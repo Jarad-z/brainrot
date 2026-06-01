@@ -309,3 +309,47 @@ Jeff 按字段读，不会捞成 result envelope（B7 不存在）、分得清�
 4. **fork 出来的 project 无 main 卡/无 Jeff**：`ForkTemplate` 走 `qtx.CreateProject`（非 `Project.Create`），且 manifest 不带 `kind`/`manager_agent_id`——源 main 卡 fork 回来变普通 `kind='normal'` 空卡（无悬挂 FK）。marketplace 测试用「· 总管」标题后缀过滤，是合法 follow-up 标记，未掩盖真 bug。
 5. **canceled 不触发自动回调**：用户取消走 `CancelActiveRunForCard`（不经 `Run.Complete`），daemon 只报 done/failed——`canceled` 分支是防御性的。行为合理。
 6. **Jeff handle 用 UUID 前 8 hex**：同 workspace 内极低概率碰撞会让 `Project.Create` 事务失败回滚。考虑用更多 UUID 位或重试。
+
+---
+
+## 10. 第二阶段：接线唤醒 Jeff 的 run（解 §9 follow-up #1，用户 2026-06-01 批准）
+
+§9 留的最大缺口：回调只 append 系统消息、不真正 enqueue Jeff run，所以 Jeff 不会醒。本阶段接线之。探查（Explore 报告 2026-06-01）确认的硬约束：**unbound（`RuntimeID=nil`）的 agent 永远不能跑**——`message.go:157` 用 `ErrAgentUnbound` 拒绝、`promoteQueued` 跳过、`EnqueueTask` 需要非空 `RuntimeID`；且系统里**压根没有**绑定机制（无 `UpdateAgentRuntime`/`BindAgent`）。所以「唤醒 Jeff」=先给 Jeff 一个 runtime（10.1）+ 回调时 enqueue（10.2）。
+
+### 10.1 建 project 时绑创建者的 runtime（用户拍板）
+`Project.Create`（`internal/service/project.go`）事务里，建 Jeff agent **之前**查 `GetActiveRuntimeForUser(wsID, caller)`：
+- 查到 → `CreateAgent` 时 `RuntimeID: &rt.ID`（Jeff 绑创建者的 daemon）。
+- 查不到（`pgx.ErrNoRows`）→ `RuntimeID: nil`（unbound 兜底，现状，**不报错**）。
+
+**边界（写死在代码注释 + 此处）**：创建者建 project 那一刻若该 workspace 无活跃 runtime，Jeff 保持 unbound，回调退化为「只 append 系统消息、不唤醒」。这不是「100% 唤醒」，是「创建者有 runtime 时唤醒」。用户接受此边界，且明确**不要**后续补绑机制（不改 `Runtime.Register`、不加绑定 API）。
+
+### 10.2 回调时 enqueue Jeff（`callback.go`）
+在 `triggerCrossCardCallback` 与 `FireManualCallback` 的 `InsertSystemMessage` 成功**之后**新增：
+1. `jeff, err := s.q.GetAgent(ctx, *main.ManagerAgentID)`（取 Jeff 完整行）。
+2. `if err == nil && jeff.RuntimeID != nil`：`EnqueueTask`，参数镜像 `Message.AppendUser` 的 @mention 路径：
+   - `WorkspaceID`=run/card 的 ws、`TaskCardID`=`main.ID`、`AgentID`=Jeff.ID、`RuntimeID`=`*jeff.RuntimeID`、`TriggerMessageID`=刚插入回调系统消息的 id、`AgentSnapshot`=`marshalAgentSnapshot(jeff)`、`SessionID`=`resumeSession(ctx, q, main.ID, jeff.ID)`。
+3. `jeff.RuntimeID == nil` → 跳过 enqueue（系统消息已落，退化为现状）。
+
+**并发（一卡一 active run）**：`EnqueueTask` 的 `ON CONFLICT DO NOTHING` —— Jeff 在 main 卡已有 active run 时，第二个回调的系统消息照落，但 enqueue 静默返回 ErrNoRows（吞掉，非错误）。Jeff 当前 run 跑完会在卡里看到累积的回调消息。**零额外逻辑**——不改 `promoteQueued` 去认 system 消息（用户拍板：改动大、易出 bug）。
+
+### 10.3 错误处理
+沿用现有回调「吞错」策略：`GetAgent`/`EnqueueTask` 失败一律 swallow，**绝不让唤醒失败拖垮 run 完成**。回调系统消息已落是底线。
+
+### 10.4 防环（depth）
+本阶段**不新增** depth 逻辑。接线后仍不产生 Jeff→子卡的第二跳：Jeff 按 §1.5 铁律绝不 @ 回子卡，main 卡 run 完成被 `card.Kind=="main"` 跳过。`callback_depth` 依旧不爬升，但保持现有防环不被破坏（trigger 消息正文 header 已带 depth，为将来 Jeff 真派活留种子）。
+
+### 10.5 测试（TDD，集成）
+1. `TestProjectCreate_BindsJeffToCreatorRuntime`：创建者有在线 runtime → 建 project 后 `jeff.RuntimeID == rt.ID`。
+2. `TestProjectCreate_JeffUnboundWhenNoRuntime`：创建者无 runtime → `jeff.RuntimeID == nil`（兜底不报错）。
+3. `TestCallback_EnqueuesJeffRunWhenBound`：绑定 Jeff + 子卡 done → main 卡出现一个 pending 的 Jeff run。
+4. `TestCallback_NoEnqueueWhenJeffUnbound`：unbound Jeff + 子卡 done → 只有系统消息，无 Jeff run。
+5. `TestCallback_SecondCallbackSkipsEnqueueButKeepsMessage`：Jeff 已有 active run → 第二回调系统消息照落、无第二个 run。
+
+### 10.6 不做的事（YAGNI）
+- 不加显式「绑定 Jeff」API、不加 `UpdateAgentRuntime`、不改 `Runtime.Register` 补绑。
+- 不改 `promoteQueued` 认 system 回调消息。
+- 不做 exactly-once 幂等（仍是 follow-up #2）。
+- 不改前端（回调消息已渲染成 system line；Jeff 汇报走正常消息流）。
+
+### 10.7 落地后状态更新（接线完成时回填）
+接线后，§9 follow-up #1 从「未接线」变为「已接线，受 10.1 边界约束（创建者有 runtime 时唤醒）」。follow-up #3（unbound Jeff 进 @-mention 候选）部分缓解：绑定后的 Jeff @ 了能跑，但仍建议把 main 卡 manager agent 从 @-补全过滤——保留为 follow-up。
