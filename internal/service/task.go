@@ -261,8 +261,25 @@ func (s *Task) FireManualCallback(ctx context.Context, caller, taskID uuid.UUID)
 		ErrText:     errText,
 	})
 	cb, _ := json.Marshal(content)
-	if _, err := s.q.InsertSystemMessage(ctx, dbgen.InsertSystemMessageParams{TaskCardID: main.ID, Content: cb}); err != nil {
+	sysMsg, err := s.q.InsertSystemMessage(ctx, dbgen.InsertSystemMessageParams{TaskCardID: main.ID, Content: cb})
+	if err != nil {
 		return err
+	}
+	// Wake Jeff (best-effort; mirror triggerCrossCardCallback). Unbound → skip.
+	// A wake failure must never fail the manual callback (the message already
+	// posted). ON CONFLICT DO NOTHING handles "Jeff already has an active run".
+	if jeff, jErr := s.q.GetAgent(ctx, *main.ManagerAgentID); jErr == nil && jeff.RuntimeID != nil {
+		snap, _ := marshalAgentSnapshot(jeff)
+		triggerID := sysMsg.ID
+		_, _ = s.q.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
+			WorkspaceID:      p.WorkspaceID,
+			TaskCardID:       main.ID,
+			AgentID:          *main.ManagerAgentID,
+			RuntimeID:        *jeff.RuntimeID,
+			TriggerMessageID: &triggerID,
+			AgentSnapshot:    snap,
+			SessionID:        resumeSession(ctx, s.q, main.ID, *main.ManagerAgentID),
+		})
 	}
 	if s.bus != nil {
 		s.bus.Publish(events.Event{

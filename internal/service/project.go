@@ -39,9 +39,22 @@ func (s *Project) Create(ctx context.Context, caller, wsID uuid.UUID, name, desc
 		return dbgen.Project{}, err
 	}
 
+	// Bind the built-in Jeff to the project creator's active runtime so it can
+	// actually run (an unbound agent — RuntimeID=nil — can never be enqueued).
+	// If the creator has no active runtime in this workspace at creation time
+	// (e.g. project created from the web before any daemon registered), Jeff
+	// stays unbound and cross-card callbacks degrade to "append message only,
+	// no wake" — no error. There is intentionally NO later re-bind mechanism.
+	var jeffRuntimeID *uuid.UUID
+	if rt, rtErr := qtx.GetActiveRuntimeForUser(ctx, dbgen.GetActiveRuntimeForUserParams{
+		WorkspaceID: wsID, UserID: caller,
+	}); rtErr == nil {
+		jeffRuntimeID = &rt.ID
+	}
+
 	jeff, err := qtx.CreateAgent(ctx, dbgen.CreateAgentParams{
 		WorkspaceID:  wsID,
-		RuntimeID:    nil,
+		RuntimeID:    jeffRuntimeID,
 		Handle:       "jeff-" + proj.ID.String()[:8],
 		Name:         "Jeff",
 		AvatarUrl:    pgtype.Text{},

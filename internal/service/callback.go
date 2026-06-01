@@ -131,11 +131,33 @@ func (s *Run) triggerCrossCardCallback(ctx context.Context, run dbgen.AgentTaskQ
 	})
 	cb, _ := json.Marshal(content)
 
-	if _, err := s.q.InsertSystemMessage(ctx, dbgen.InsertSystemMessageParams{
+	sysMsg, err := s.q.InsertSystemMessage(ctx, dbgen.InsertSystemMessageParams{
 		TaskCardID: main.ID,
 		Content:    cb,
-	}); err != nil {
+	})
+	if err != nil {
 		return
+	}
+
+	// Wake Jeff: enqueue a run on the main card for the manager agent, mirroring
+	// the @mention dispatch path. Only if Jeff is bound to a runtime (unbound →
+	// degrade to message-only, no wake). EnqueueTask's ON CONFLICT DO NOTHING
+	// means if Jeff already has an active run on the main card, the second
+	// callback's message still landed above; the enqueue is silently skipped
+	// (the accumulated callbacks are visible when Jeff's current run finishes).
+	// All errors swallowed — a wake failure must never fail run completion.
+	if jeff, jErr := s.q.GetAgent(ctx, *main.ManagerAgentID); jErr == nil && jeff.RuntimeID != nil {
+		snap, _ := marshalAgentSnapshot(jeff)
+		triggerID := sysMsg.ID
+		_, _ = s.q.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
+			WorkspaceID:      run.WorkspaceID,
+			TaskCardID:       main.ID,
+			AgentID:          *main.ManagerAgentID,
+			RuntimeID:        *jeff.RuntimeID,
+			TriggerMessageID: &triggerID,
+			AgentSnapshot:    snap,
+			SessionID:        resumeSession(ctx, s.q, main.ID, *main.ManagerAgentID),
+		})
 	}
 
 	if s.bus != nil {
