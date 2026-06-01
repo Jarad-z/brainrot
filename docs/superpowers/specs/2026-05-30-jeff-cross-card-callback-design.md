@@ -351,5 +351,10 @@ Jeff 按字段读，不会捞成 result envelope（B7 不存在）、分得清�
 - 不做 exactly-once 幂等（仍是 follow-up #2）。
 - 不改前端（回调消息已渲染成 system line；Jeff 汇报走正常消息流）。
 
-### 10.7 落地后状态更新（接线完成时回填）
-接线后，§9 follow-up #1 从「未接线」变为「已接线，受 10.1 边界约束（创建者有 runtime 时唤醒）」。follow-up #3（unbound Jeff 进 @-mention 候选）部分缓解：绑定后的 Jeff @ 了能跑，但仍建议把 main 卡 manager agent 从 @-补全过滤——保留为 follow-up。
+### 10.7 落地后状态更新
+
+✅ **已实现并验证（2026-06-01，commit `d1db777`）**：Change A（`project.go` 绑创建者 runtime）+ Change B（`callback.go` / `task.go` 两处 enqueue Jeff）+ 5 个集成测试全绿（§10.5）。clean build 通过，`go test -short ./...` 绿，integration 仅既有无关 `TestPromoteQueued_CaseF` 失败。
+
+- §9 follow-up #1 现状：**已接线**，受 §10.1 边界约束 —— 创建者建 project 那一刻在该 ws 有活跃 runtime 时，Jeff 绑上、回调真正唤醒它跑 run；否则 Jeff unbound、回调退化为「只 append 系统消息、不唤醒」（不报错）。
+- §9 follow-up #3（unbound Jeff 进 @-mention 候选）**部分缓解**：绑定后的 Jeff @ 了能跑；但创建者无 runtime 时建的 project，其 Jeff 仍 unbound、仍会出现在 @-补全里且 @ 了不跑。仍建议把 `kind='main'` manager agent 从 @-补全过滤——**保留为 follow-up**。
+- 仍未做（保留为 follow-up）：#2 exactly-once 幂等；唤醒后 Jeff 真去派活时的 `callback_depth` 续传（本阶段不产生第二跳，故未触及）。
