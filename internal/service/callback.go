@@ -3,10 +3,13 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/zhangtema/brainrot/internal/events"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
@@ -111,6 +114,9 @@ func (s *Run) triggerCrossCardCallback(ctx context.Context, run dbgen.AgentTaskQ
 	}
 	card, err := s.q.GetTaskCard(ctx, run.TaskCardID)
 	if err != nil {
+		// IMP-4: callbacks are best-effort (must never fail run completion), but a
+		// dropped callback is otherwise undiagnosable — log before returning.
+		log.Printf("callback: run %s: get task card %s: %v", run.ID, run.TaskCardID, err)
 		return
 	}
 	if card.Kind == "main" {
@@ -118,6 +124,10 @@ func (s *Run) triggerCrossCardCallback(ctx context.Context, run dbgen.AgentTaskQ
 	}
 	main, err := s.q.GetMainCardByProject(ctx, card.ProjectID)
 	if err != nil {
+		// IMP-4: legacy projects predating the main-card migration have no main
+		// card, so this is expected for those — log at debug-ish level so a missing
+		// callback on a non-legacy project is still diagnosable.
+		log.Printf("callback: run %s: no main card for project %s (legacy project?): %v", run.ID, card.ProjectID, err)
 		return // legacy project with no main card → no callback
 	}
 	if main.ManagerAgentID == nil {
@@ -160,6 +170,11 @@ func (s *Run) triggerCrossCardCallback(ctx context.Context, run dbgen.AgentTaskQ
 		Content:    cb,
 	})
 	if err != nil {
+		// IMP-4: a silent failure here means Jeff never learns the sub-card
+		// finished — it surfaces as a mysterious "Jeff didn't react" bug with zero
+		// operator signal. Log before returning (still best-effort, never fails
+		// run completion).
+		log.Printf("callback: run %s: insert system message on main card %s: %v", run.ID, main.ID, err)
 		return
 	}
 
@@ -181,10 +196,19 @@ func (s *Run) triggerCrossCardCallback(ctx context.Context, run dbgen.AgentTaskQ
 	// follow-up that must not teach promoteQueued about system messages, per
 	// design spec §10.2). All errors swallowed — a wake failure must never fail
 	// run completion.
-	if jeff, jErr := s.q.GetAgent(ctx, *main.ManagerAgentID); jErr == nil && jeff.RuntimeID != nil {
+	if jeff, jErr := s.q.GetAgent(ctx, *main.ManagerAgentID); jErr != nil {
+		// IMP-4: cannot load the manager agent → message landed but Jeff is not
+		// woken. Log so the missed wake is diagnosable.
+		log.Printf("callback: run %s: load manager agent %s for main card %s: %v", run.ID, *main.ManagerAgentID, main.ID, jErr)
+	} else if jeff.RuntimeID == nil {
+		// IMP-4: manager agent has no bound runtime → degrade to message-only (no
+		// wake). Expected when Jeff is unbound, but log so a missing wake is not a
+		// silent mystery.
+		log.Printf("callback: run %s: manager agent %s on main card %s has no bound runtime; message posted, no wake", run.ID, jeff.ID, main.ID)
+	} else {
 		snap, _ := marshalAgentSnapshot(jeff)
 		triggerID := sysMsg.ID
-		_, _ = s.q.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
+		if _, eErr := s.q.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
 			WorkspaceID:      run.WorkspaceID,
 			TaskCardID:       main.ID,
 			AgentID:          *main.ManagerAgentID,
@@ -192,7 +216,16 @@ func (s *Run) triggerCrossCardCallback(ctx context.Context, run dbgen.AgentTaskQ
 			TriggerMessageID: &triggerID,
 			AgentSnapshot:    snap,
 			SessionID:        resumeSession(ctx, s.q, main.ID, *main.ManagerAgentID),
-		})
+		}); errors.Is(eErr, pgx.ErrNoRows) {
+			// IMP-4: ON CONFLICT DO NOTHING returns no row when Jeff already has an
+			// active run on the main card — expected dedupe (see CB-5), not a
+			// failure. Log at info level so the deferred-aggregation case is visible.
+			log.Printf("callback: run %s: manager wake on main card %s deduped (active run exists); message posted, no new wake", run.ID, main.ID)
+		} else if eErr != nil {
+			// IMP-4: a genuine enqueue error means the wake was dropped — log so the
+			// missed wake is diagnosable.
+			log.Printf("callback: run %s: enqueue manager wake on main card %s: %v", run.ID, main.ID, eErr)
+		}
 	}
 
 	if s.bus != nil {
