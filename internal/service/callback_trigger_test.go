@@ -4,6 +4,7 @@ package service_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -45,20 +46,47 @@ func TestRunComplete_AutoCallbackPostsSystemMessageToMainCard(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
 	runID := runs[0].RunID
-	_, err = runS.AppendAgentMessage(ctx, r.ID, runID, 1, map[string]any{"type": "assistant_text", "text": "all done, branch ready"})
+	// Store the agent's final text in the REAL two-level daemon wire shape
+	// (runner.go:112-115): {"type": ev.Type, "payload": <stringified-json>}, where
+	// an assistant_text payload is itself a JSON string {"text":"..."}. The earlier
+	// fixture passed a top-level "text" the daemon never sends, which masked CB-1:
+	// the body silently fell into the （该 run 无文字结论）fallback.
+	const agentText = "all done, branch ready"
+	_, err = runS.AppendAgentMessage(ctx, r.ID, runID, 1, map[string]any{
+		"type":    "assistant_text",
+		"payload": `{"text":"` + agentText + `"}`,
+	})
 	require.NoError(t, err)
 
 	require.NoError(t, runS.Complete(ctx, r.ID, runID, "done", "", ""))
 
 	msgs, err := q.ListMessagesByCard(ctx, main.ID)
 	require.NoError(t, err)
-	found := false
+	var cbBody string
 	for _, m := range msgs {
 		if m.Role == "system" && strings.Contains(string(m.Content), "BRAINROT_CALLBACK") {
-			found = true
+			cbBody = decodeCallbackText(t, m.Content)
 		}
 	}
-	require.True(t, found, "expected a BRAINROT_CALLBACK system message on the main card")
+	require.NotEmpty(t, cbBody, "expected a BRAINROT_CALLBACK system message on the main card")
+	// CB-1: the callback body must positively carry the agent's actual last
+	// assistant_text and must NOT degrade to the empty-conclusion fallback.
+	require.Contains(t, cbBody, agentText,
+		"done-status callback body must contain the agent's last assistant_text")
+	require.NotContains(t, cbBody, "该 run 无文字结论",
+		"callback must not fall back to the no-text notice when assistant_text exists")
+}
+
+// decodeCallbackText extracts the human/agent-readable body of a callback system
+// message. The message content is a JSONB object whose "text" field holds the
+// rendered callback body (see buildCallbackContent).
+func decodeCallbackText(t *testing.T, content []byte) string {
+	t.Helper()
+	var c struct {
+		Text string `json:"text"`
+	}
+	require.NoError(t, json.Unmarshal(content, &c))
+	return c.Text
 }
 
 // TestGetLastAssistantTextForRun_ResultTerminatedRun proves CB-2: when a run's

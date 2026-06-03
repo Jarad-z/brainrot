@@ -102,7 +102,10 @@ func TestCallback_EnqueuesJeffRunWhenBound(t *testing.T) {
 	_, runs, err := msgS.AppendUser(ctx, owner.ID, sub.ID, "@worker go", []string{ag.ID.String()})
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
-	_, err = runS.AppendAgentMessage(ctx, r.ID, runs[0].RunID, 1, map[string]any{"type": "assistant_text", "text": "all done, branch ready"})
+	_, err = runS.AppendAgentMessage(ctx, r.ID, runs[0].RunID, 1, map[string]any{
+		"type":    "assistant_text",
+		"payload": `{"text":"all done, branch ready"}`,
+	})
 	require.NoError(t, err)
 	require.NoError(t, runS.Complete(ctx, r.ID, runs[0].RunID, "done", "", ""))
 
@@ -158,7 +161,10 @@ func TestCallback_NoEnqueueWhenJeffUnbound(t *testing.T) {
 	_, runs, err := msgS.AppendUser(ctx, owner.ID, sub.ID, "@worker go", []string{ag.ID.String()})
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
-	_, err = runS.AppendAgentMessage(ctx, r.ID, runs[0].RunID, 1, map[string]any{"type": "assistant_text", "text": "done"})
+	_, err = runS.AppendAgentMessage(ctx, r.ID, runs[0].RunID, 1, map[string]any{
+		"type":    "assistant_text",
+		"payload": `{"text":"done"}`,
+	})
 	require.NoError(t, err)
 	require.NoError(t, runS.Complete(ctx, r.ID, runs[0].RunID, "done", "", ""))
 
@@ -217,7 +223,10 @@ func TestCallback_SecondCallbackSkipsEnqueueButKeepsMessage(t *testing.T) {
 	_, runs, err := msgS.AppendUser(ctx, owner.ID, sub.ID, "@worker go", []string{ag.ID.String()})
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
-	_, err = runS.AppendAgentMessage(ctx, r.ID, runs[0].RunID, 1, map[string]any{"type": "assistant_text", "text": "first done"})
+	_, err = runS.AppendAgentMessage(ctx, r.ID, runs[0].RunID, 1, map[string]any{
+		"type":    "assistant_text",
+		"payload": `{"text":"first done"}`,
+	})
 	require.NoError(t, err)
 	require.NoError(t, runS.Complete(ctx, r.ID, runs[0].RunID, "done", "", ""))
 
