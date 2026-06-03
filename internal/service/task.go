@@ -254,10 +254,14 @@ func (s *Task) FireManualCallback(ctx context.Context, caller, taskID uuid.UUID)
 		Status:      run.Status,
 		ChildCardID: card.ID,
 		RunID:       run.ID,
-		Depth:       1,
-		ChildTitle:  card.Title,
-		LastText:    lastText,
-		ErrText:     errText,
+		// CB-4: Depth is hardcoded to 1 here (the manual path bypasses the auto
+		// trigger's depth param). Nothing reads callback_depth back to re-seed a
+		// subsequent call, so the maxCallbackDepth guard in callback.go is dead
+		// loop protection — see its doc comment.
+		Depth:      1,
+		ChildTitle: card.Title,
+		LastText:   lastText,
+		ErrText:    errText,
 	})
 	cb, _ := json.Marshal(content)
 	sysMsg, err := s.q.InsertSystemMessage(ctx, dbgen.InsertSystemMessageParams{TaskCardID: main.ID, Content: cb})

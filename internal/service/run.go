@@ -141,6 +141,10 @@ func (s *Run) Complete(ctx context.Context, runtimeID, runID uuid.UUID, status, 
 	// Auto-callback: a normal sub-card flagged auto_callback fires a cross-card
 	// callback to the project's main card on any terminal status.
 	if card, err := s.q.GetTaskCard(ctx, run.TaskCardID); err == nil && card.AutoCallback && card.Kind == "normal" {
+		// CB-4: depth is seeded to 0 and never re-derived from an inbound
+		// callback_depth header, so the maxCallbackDepth guard in
+		// triggerCrossCardCallback is presently unreachable (dead loop protection).
+		// See the maxCallbackDepth doc in callback.go.
 		s.triggerCrossCardCallback(ctx, run, status, 0)
 	}
 	return nil

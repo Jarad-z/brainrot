@@ -78,6 +78,20 @@ func buildCallbackContent(in callbackInput) map[string]any {
 	}
 }
 
+// maxCallbackDepth is the intended ceiling for a callback→Jeff→dispatch→callback
+// chain. CB-4: this ceiling is currently DEAD CODE / loop protection that does
+// not function. The only caller (run.go's auto path) seeds depth=0 and the
+// manual path (task.go's FireManualCallback) hardcodes Depth:1, and nothing ever
+// reads the `callback_depth`/`depth=` header back out of a triggering message to
+// re-seed a subsequent call. So `depth` is always 0 or 1 and the guard below is
+// structurally unreachable. Actual loop prevention today is structural, not this
+// counter: the card.Kind=="main" early-return below, plus Complete firing the
+// auto-callback only for card.Kind=="normal" (run.go), plus Jeff's prompt
+// discipline (never @-mentions sub-cards). This ceiling only becomes live once a
+// Jeff-dispatch re-entrant path parses the inbound callback_depth header back in
+// — a deliberately-deferred follow-up, per the design spec
+// (docs/superpowers/specs/2026-05-30-jeff-cross-card-callback-design.md §306/§339/§360,
+// where the depth= header is intentionally seeded for that future second hop).
 const maxCallbackDepth = 3
 
 // triggerCrossCardCallback posts a role='system' callback message to the
@@ -86,6 +100,12 @@ const maxCallbackDepth = 3
 // projects predating the migration), or the depth ceiling is hit. Errors are
 // swallowed — a callback failure must never fail the run completion.
 func (s *Run) triggerCrossCardCallback(ctx context.Context, run dbgen.AgentTaskQueue, status string, depth int) {
+	// CB-4: unreachable guard — `depth` is always 0 (this auto path, seeded by
+	// run.go) or 1 (the manual path in task.go), never > maxCallbackDepth. No code
+	// reads callback_depth back out of a message to re-seed depth, so no chain can
+	// grow it. This is intentionally inert loop protection that only activates once
+	// the re-entrant Jeff-dispatch hop is wired (see maxCallbackDepth doc). Do not
+	// mistake it for active runtime loop protection — the real guard is card.Kind.
 	if depth > maxCallbackDepth {
 		return
 	}
@@ -124,10 +144,14 @@ func (s *Run) triggerCrossCardCallback(ctx context.Context, run dbgen.AgentTaskQ
 		Status:      status,
 		ChildCardID: card.ID,
 		RunID:       run.ID,
-		Depth:       depth + 1,
-		ChildTitle:  card.Title,
-		LastText:    lastText,
-		ErrText:     errText,
+		// CB-4: depth+1 is written only into the header/content; it is never read
+		// back to re-seed a future call, so in practice this is always 1 (depth is
+		// always 0 here). It exists to make the depth= header carry a real value for
+		// the deferred re-entrant hop, not for active loop protection.
+		Depth:      depth + 1,
+		ChildTitle: card.Title,
+		LastText:   lastText,
+		ErrText:    errText,
 	})
 	cb, _ := json.Marshal(content)
 
