@@ -290,6 +290,9 @@ func (a *Agent) Create(ctx context.Context, caller uuid.UUID, in AgentInput) (db
 	if err := validateInstructions(in.Instructions); err != nil {
 		return dbgen.Agent{}, err
 	}
+	if err := validateModel(in.Model); err != nil {
+		return dbgen.Agent{}, err
+	}
 	if err := validateAgentArgs(in.CustomArgs); err != nil {
 		return dbgen.Agent{}, err
 	}
@@ -403,6 +406,9 @@ func (a *Agent) Update(ctx context.Context, caller, agentID uuid.UUID, in AgentI
 		return dbgen.Agent{}, err
 	}
 	if err := validateInstructions(in.Instructions); err != nil {
+		return dbgen.Agent{}, err
+	}
+	if err := validateModel(in.Model); err != nil {
 		return dbgen.Agent{}, err
 	}
 	if err := validateAgentArgs(in.CustomArgs); err != nil {
