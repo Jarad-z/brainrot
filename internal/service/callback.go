@@ -26,7 +26,6 @@ type callbackInput struct {
 	ChildTitle  string
 	LastText    string
 	ErrText     string
-	DeepLink    string
 }
 
 // buildCallbackContent returns the JSONB content map for a role='system'
@@ -65,10 +64,6 @@ func buildCallbackContent(in callbackInput) map[string]any {
 		if in.LastText != "" {
 			b.WriteString(in.LastText)
 		}
-	}
-	if in.DeepLink != "" {
-		b.WriteString("\n\n查看子卡：")
-		b.WriteString(in.DeepLink)
 	}
 
 	return map[string]any{
