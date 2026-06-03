@@ -53,6 +53,15 @@ UPDATE message
 -- name: GetRun :one
 SELECT * FROM agent_task_queue WHERE id = $1;
 
+-- name: GetRunForRuntime :one
+-- Daemon write-path authorization: only returns the run if it was enqueued
+-- against the calling runtime. Mirrors GetPluginVersionForRuntime. Binds the
+-- URL-supplied run_id to the authenticated runtime so a runtime in workspace B
+-- (or a read-only viewer-registered runtime) cannot forge messages / mark runs
+-- done / upload artifacts / request approvals on a run it does not own. Returns
+-- ErrNoRows on mismatch, which the service maps to a 404 (no run-id oracle).
+SELECT * FROM agent_task_queue WHERE id = $1 AND runtime_id = $2;
+
 -- name: ListRunsByCard :many
 SELECT * FROM agent_task_queue WHERE task_card_id = $1 ORDER BY created_at DESC;
 

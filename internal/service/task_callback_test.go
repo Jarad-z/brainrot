@@ -44,8 +44,8 @@ func TestTask_SetAutoCallbackAndManualCallback(t *testing.T) {
 	// Give the sub-card a completed run with a final message.
 	_, runs, _ := msgS.AppendUser(ctx, owner.ID, sub.ID, "@worker go", []string{ag.ID.String()})
 	require.Len(t, runs, 1)
-	_, _ = runS.AppendAgentMessage(ctx, runs[0].RunID, 1, map[string]any{"type": "assistant_text", "text": "done ok"})
-	require.NoError(t, runS.Complete(ctx, runs[0].RunID, "done", "", ""))
+	_, _ = runS.AppendAgentMessage(ctx, r.ID, runs[0].RunID, 1, map[string]any{"type": "assistant_text", "text": "done ok"})
+	require.NoError(t, runS.Complete(ctx, r.ID, runs[0].RunID, "done", "", ""))
 
 	// Manual callback posts a BRAINROT_CALLBACK system message to the main card.
 	require.NoError(t, tkS.FireManualCallback(ctx, owner.ID, sub.ID))

@@ -40,17 +40,17 @@ INSERT INTO agent_task_queue (workspace_id, task_card_id, agent_id, runtime_id, 
 VALUES ($1,$2,$3,$4,'{}') RETURNING id`,
 		w.ID, card.ID, ag.ID, r.ID).Scan(&runID))
 
-	a1, err := apS.Request(ctx, runID, "Bash", map[string]any{"command": "ls"}, time.Hour)
+	a1, err := apS.Request(ctx, r.ID, runID, "Bash", map[string]any{"command": "ls"}, time.Hour)
 	require.NoError(t, err)
 	require.NotEmpty(t, a1.ID.String())
 
-	_, err = apS.Request(ctx, runID, "Bash", map[string]any{"command": "rm"}, time.Hour)
+	_, err = apS.Request(ctx, r.ID, runID, "Bash", map[string]any{"command": "rm"}, time.Hour)
 	require.ErrorIs(t, err, service.ErrApprovalAlreadyPending)
 
 	_, err = apS.Decide(ctx, a1.ID, owner.ID, "approved", "")
 	require.NoError(t, err)
 
-	a2, err := apS.Request(ctx, runID, "Write", map[string]any{"path": "x"}, time.Hour)
+	a2, err := apS.Request(ctx, r.ID, runID, "Write", map[string]any{"path": "x"}, time.Hour)
 	require.NoError(t, err)
 	require.NotEqual(t, a1.ID, a2.ID)
 }

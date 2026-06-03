@@ -99,7 +99,7 @@ func TestAppendUser_PersistsMentionsInContent(t *testing.T) {
 func (f *promoteFixture) markRunDone(t *testing.T, runID uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
-	require.NoError(t, f.run.Complete(ctx, runID, "done", "", ""))
+	require.NoError(t, f.run.Complete(ctx, f.rtRow.ID, runID, "done", "", ""))
 }
 
 func (f *promoteFixture) latestRunForAgent(t *testing.T, agentID uuid.UUID) dbgen.AgentTaskQueue {
@@ -197,12 +197,12 @@ func TestPromoteQueued_CaseF_SessionResumptionIsPerAgent(t *testing.T) {
 	// Pre-history: complete a past editor run on this card with a known session id.
 	_, runs0, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@editor warmup", []string{editor.ID.String()})
 	require.NoError(t, err)
-	require.NoError(t, f.run.Complete(ctx, runs0[0].RunID, "done", "", "EDITOR-SESSION-ABC"))
+	require.NoError(t, f.run.Complete(ctx, f.rtRow.ID, runs0[0].RunID, "done", "", "EDITOR-SESSION-ABC"))
 
 	// Now writer runs.
 	_, runs1, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@writer go", []string{writer.ID.String()})
 	require.NoError(t, err)
-	require.NoError(t, f.run.Complete(ctx, runs1[0].RunID, "done", "", "WRITER-SESSION-XYZ"))
+	require.NoError(t, f.run.Complete(ctx, f.rtRow.ID, runs1[0].RunID, "done", "", "WRITER-SESSION-XYZ"))
 
 	// Queue @editor behind a fresh writer run.
 	_, runs2, err := f.msg.AppendUser(ctx, f.owner.ID, f.card.ID, "@writer again", []string{writer.ID.String()})

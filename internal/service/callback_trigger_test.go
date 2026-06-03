@@ -45,10 +45,10 @@ func TestRunComplete_AutoCallbackPostsSystemMessageToMainCard(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
 	runID := runs[0].RunID
-	_, err = runS.AppendAgentMessage(ctx, runID, 1, map[string]any{"type": "assistant_text", "text": "all done, branch ready"})
+	_, err = runS.AppendAgentMessage(ctx, r.ID, runID, 1, map[string]any{"type": "assistant_text", "text": "all done, branch ready"})
 	require.NoError(t, err)
 
-	require.NoError(t, runS.Complete(ctx, runID, "done", "", ""))
+	require.NoError(t, runS.Complete(ctx, r.ID, runID, "done", "", ""))
 
 	msgs, err := q.ListMessagesByCard(ctx, main.ID)
 	require.NoError(t, err)

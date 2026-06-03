@@ -13,6 +13,12 @@ import (
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
+// ErrRunNotForRuntime is returned by the daemon write-path service methods
+// when the URL-supplied run_id is not owned by the authenticated runtime.
+// Handlers map this to 404 (rather than 403) so an attacker cannot use the
+// status code as a run-id existence oracle. See SEC-1.
+var ErrRunNotForRuntime = errors.New("run: not owned by this runtime")
+
 type Run struct {
 	pool *pgxpool.Pool
 	q    *dbgen.Queries
@@ -31,9 +37,16 @@ func (s *Run) ListByCard(ctx context.Context, cardID uuid.UUID) ([]dbgen.AgentTa
 
 // AppendAgentMessage inserts an agent-role message for this run with (run_id, seq)
 // idempotency. If the run is still pending/claimed it is moved to running.
-func (s *Run) AppendAgentMessage(ctx context.Context, runID uuid.UUID, seq int32, content map[string]any) (uuid.UUID, error) {
-	run, err := s.q.GetRun(ctx, runID)
+//
+// runtimeID is the authenticated caller (middleware.RuntimeFromCtx). The run is
+// looked up scoped to that runtime so a runtime cannot forge messages on a run
+// it does not own; on mismatch we return ErrRunNotForRuntime before any write.
+func (s *Run) AppendAgentMessage(ctx context.Context, runtimeID, runID uuid.UUID, seq int32, content map[string]any) (uuid.UUID, error) {
+	run, err := s.q.GetRunForRuntime(ctx, dbgen.GetRunForRuntimeParams{ID: runID, RuntimeID: runtimeID})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, ErrRunNotForRuntime
+		}
 		return uuid.Nil, err
 	}
 	if run.Status == "pending" || run.Status == "claimed" {
@@ -65,14 +78,20 @@ func (s *Run) AppendAgentMessage(ctx context.Context, runID uuid.UUID, seq int32
 // If the run is already in a terminal state (canceled, done, failed) this is a
 // no-op: a daemon's late "done" report must not resurrect a run that was
 // already canceled by the user.
-func (s *Run) Complete(ctx context.Context, runID uuid.UUID, status, errStr, sessionID string) error {
+//
+// runtimeID is the authenticated caller (middleware.RuntimeFromCtx). The run is
+// looked up scoped to that runtime so a runtime cannot mark a run it does not
+// own done/failed/canceled (and thereby fire promoteQueued / RunCompleted /
+// the auto cross-card callback); on mismatch we return ErrRunNotForRuntime
+// before any mutation or side effect.
+func (s *Run) Complete(ctx context.Context, runtimeID, runID uuid.UUID, status, errStr, sessionID string) error {
 	if status != "done" && status != "failed" && status != "canceled" {
 		return errors.New("invalid status")
 	}
-	run, err := s.q.GetRun(ctx, runID)
+	run, err := s.q.GetRunForRuntime(ctx, dbgen.GetRunForRuntimeParams{ID: runID, RuntimeID: runtimeID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+			return ErrRunNotForRuntime
 		}
 		return err
 	}

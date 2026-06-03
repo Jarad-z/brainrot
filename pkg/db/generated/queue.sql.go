@@ -233,6 +233,44 @@ func (q *Queries) GetRun(ctx context.Context, id uuid.UUID) (AgentTaskQueue, err
 	return i, err
 }
 
+const getRunForRuntime = `-- name: GetRunForRuntime :one
+SELECT id, workspace_id, task_card_id, agent_id, runtime_id, trigger_message_id, session_id, agent_snapshot, status, error, metadata, created_at, claimed_at, started_at, finished_at FROM agent_task_queue WHERE id = $1 AND runtime_id = $2
+`
+
+type GetRunForRuntimeParams struct {
+	ID        uuid.UUID `json:"id"`
+	RuntimeID uuid.UUID `json:"runtime_id"`
+}
+
+// Daemon write-path authorization: only returns the run if it was enqueued
+// against the calling runtime. Mirrors GetPluginVersionForRuntime. Binds the
+// URL-supplied run_id to the authenticated runtime so a runtime in workspace B
+// (or a read-only viewer-registered runtime) cannot forge messages / mark runs
+// done / upload artifacts / request approvals on a run it does not own. Returns
+// ErrNoRows on mismatch, which the service maps to a 404 (no run-id oracle).
+func (q *Queries) GetRunForRuntime(ctx context.Context, arg GetRunForRuntimeParams) (AgentTaskQueue, error) {
+	row := q.db.QueryRow(ctx, getRunForRuntime, arg.ID, arg.RuntimeID)
+	var i AgentTaskQueue
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.TaskCardID,
+		&i.AgentID,
+		&i.RuntimeID,
+		&i.TriggerMessageID,
+		&i.SessionID,
+		&i.AgentSnapshot,
+		&i.Status,
+		&i.Error,
+		&i.Metadata,
+		&i.CreatedAt,
+		&i.ClaimedAt,
+		&i.StartedAt,
+		&i.FinishedAt,
+	)
+	return i, err
+}
+
 const listRunsByCard = `-- name: ListRunsByCard :many
 SELECT id, workspace_id, task_card_id, agent_id, runtime_id, trigger_message_id, session_id, agent_snapshot, status, error, metadata, created_at, claimed_at, started_at, finished_at FROM agent_task_queue WHERE task_card_id = $1 ORDER BY created_at DESC
 `

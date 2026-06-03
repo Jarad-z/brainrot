@@ -102,9 +102,9 @@ func TestCallback_EnqueuesJeffRunWhenBound(t *testing.T) {
 	_, runs, err := msgS.AppendUser(ctx, owner.ID, sub.ID, "@worker go", []string{ag.ID.String()})
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
-	_, err = runS.AppendAgentMessage(ctx, runs[0].RunID, 1, map[string]any{"type": "assistant_text", "text": "all done, branch ready"})
+	_, err = runS.AppendAgentMessage(ctx, r.ID, runs[0].RunID, 1, map[string]any{"type": "assistant_text", "text": "all done, branch ready"})
 	require.NoError(t, err)
-	require.NoError(t, runS.Complete(ctx, runs[0].RunID, "done", "", ""))
+	require.NoError(t, runS.Complete(ctx, r.ID, runs[0].RunID, "done", "", ""))
 
 	// The main card must now have a run for Jeff (the cross-card wake).
 	mainRuns, err := q.ListRunsByCard(ctx, main.ID)
@@ -158,9 +158,9 @@ func TestCallback_NoEnqueueWhenJeffUnbound(t *testing.T) {
 	_, runs, err := msgS.AppendUser(ctx, owner.ID, sub.ID, "@worker go", []string{ag.ID.String()})
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
-	_, err = runS.AppendAgentMessage(ctx, runs[0].RunID, 1, map[string]any{"type": "assistant_text", "text": "done"})
+	_, err = runS.AppendAgentMessage(ctx, r.ID, runs[0].RunID, 1, map[string]any{"type": "assistant_text", "text": "done"})
 	require.NoError(t, err)
-	require.NoError(t, runS.Complete(ctx, runs[0].RunID, "done", "", ""))
+	require.NoError(t, runS.Complete(ctx, r.ID, runs[0].RunID, "done", "", ""))
 
 	// Callback system message must have landed (degrade-correctly).
 	msgs, err := q.ListMessagesByCard(ctx, main.ID)
@@ -217,9 +217,9 @@ func TestCallback_SecondCallbackSkipsEnqueueButKeepsMessage(t *testing.T) {
 	_, runs, err := msgS.AppendUser(ctx, owner.ID, sub.ID, "@worker go", []string{ag.ID.String()})
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
-	_, err = runS.AppendAgentMessage(ctx, runs[0].RunID, 1, map[string]any{"type": "assistant_text", "text": "first done"})
+	_, err = runS.AppendAgentMessage(ctx, r.ID, runs[0].RunID, 1, map[string]any{"type": "assistant_text", "text": "first done"})
 	require.NoError(t, err)
-	require.NoError(t, runS.Complete(ctx, runs[0].RunID, "done", "", ""))
+	require.NoError(t, runS.Complete(ctx, r.ID, runs[0].RunID, "done", "", ""))
 
 	// First manual callback → enqueues a Jeff run on the main card.
 	require.NoError(t, tkS.FireManualCallback(ctx, owner.ID, sub.ID))

@@ -94,6 +94,7 @@ type messageReq struct {
 }
 
 func (h *DaemonHandler) Messages(w http.ResponseWriter, r *http.Request) {
+	rt, _ := middleware.RuntimeFromCtx(r.Context())
 	runID, err := uuid.Parse(chi.URLParam(r, "run_id"))
 	if err != nil {
 		http.Error(w, "bad run_id", http.StatusBadRequest)
@@ -108,8 +109,12 @@ func (h *DaemonHandler) Messages(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "only agent role accepted from daemon", http.StatusBadRequest)
 		return
 	}
-	mid, err := h.Run.AppendAgentMessage(r.Context(), runID, req.Seq, req.Content)
+	mid, err := h.Run.AppendAgentMessage(r.Context(), rt.ID, runID, req.Seq, req.Content)
 	if err != nil {
+		if errors.Is(err, service.ErrRunNotForRuntime) {
+			http.Error(w, "run not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -123,6 +128,7 @@ type completeReqD struct {
 }
 
 func (h *DaemonHandler) Complete(w http.ResponseWriter, r *http.Request) {
+	rt, _ := middleware.RuntimeFromCtx(r.Context())
 	runID, err := uuid.Parse(chi.URLParam(r, "run_id"))
 	if err != nil {
 		http.Error(w, "bad run_id", http.StatusBadRequest)
@@ -133,7 +139,11 @@ func (h *DaemonHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	if err := h.Run.Complete(r.Context(), runID, req.Status, req.Error, req.SessionID); err != nil {
+	if err := h.Run.Complete(r.Context(), rt.ID, runID, req.Status, req.Error, req.SessionID); err != nil {
+		if errors.Is(err, service.ErrRunNotForRuntime) {
+			http.Error(w, "run not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -141,6 +151,7 @@ func (h *DaemonHandler) Complete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *DaemonHandler) UploadArtifact(w http.ResponseWriter, r *http.Request) {
+	rt, _ := middleware.RuntimeFromCtx(r.Context())
 	runID, err := uuid.Parse(chi.URLParam(r, "run_id"))
 	if err != nil {
 		http.Error(w, "bad run_id", http.StatusBadRequest)
@@ -156,8 +167,12 @@ func (h *DaemonHandler) UploadArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	id, err := h.Artifact.UploadFromDaemon(r.Context(), runID, hdr.Filename, hdr.Header.Get("Content-Type"), file)
+	id, err := h.Artifact.UploadFromDaemon(r.Context(), rt.ID, runID, hdr.Filename, hdr.Header.Get("Content-Type"), file)
 	if err != nil {
+		if errors.Is(err, service.ErrRunNotForRuntime) {
+			http.Error(w, "run not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -171,6 +186,7 @@ type approvalReqD struct {
 }
 
 func (h *DaemonHandler) RequestApproval(w http.ResponseWriter, r *http.Request) {
+	rt, _ := middleware.RuntimeFromCtx(r.Context())
 	runIDStr := chi.URLParam(r, "run_id")
 	var req approvalReqD
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -181,10 +197,13 @@ func (h *DaemonHandler) RequestApproval(w http.ResponseWriter, r *http.Request) 
 	if ttl <= 0 {
 		ttl = time.Hour
 	}
-	row, err := h.Approval.Request(r.Context(), runIDStr, req.ToolName, req.ToolInput, ttl)
+	row, err := h.Approval.Request(r.Context(), rt.ID, runIDStr, req.ToolName, req.ToolInput, ttl)
 	if err != nil {
 		code := http.StatusBadRequest
-		if errors.Is(err, service.ErrApprovalAlreadyPending) {
+		switch {
+		case errors.Is(err, service.ErrRunNotForRuntime):
+			code = http.StatusNotFound
+		case errors.Is(err, service.ErrApprovalAlreadyPending):
 			code = http.StatusConflict
 		}
 		http.Error(w, err.Error(), code)
