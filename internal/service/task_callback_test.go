@@ -76,8 +76,10 @@ func TestTask_SetAutoCallbackAndManualCallback(t *testing.T) {
 			}
 		}
 	}
-	// One from the auto-callback on Complete (sub had auto_callback=true) + one from manual = 2.
-	require.GreaterOrEqual(t, count, 1, "expected at least one callback message on main card")
+	// One from the auto-callback on Complete (sub had auto_callback=true) + one from
+	// manual = exactly 2. Pinning the exact count (TEST-3) means a no-op
+	// FireManualCallback would fail this test, instead of being masked by >= 1.
+	require.Equal(t, 2, count, "expected exactly two callback messages on main card (auto + manual)")
 	require.True(t, manualBodyHasText,
 		"a callback body must positively contain the agent's last assistant_text (CB-1)")
 }
