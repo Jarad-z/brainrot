@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -745,6 +746,24 @@ func (s *ProjectMarketplace) ForkTemplate(ctx context.Context, templateID, targe
 	handleToNewID := map[string]uuid.UUID{} // manifest @handle -> new agent id
 	for _, ma := range m.Agents {
 		handle := uniqueHandle(ma.Handle, used)
+		// Re-validate the cloned agent's custom_args / custom_env against the
+		// same allowlist Agent.Create/Update enforce. ForkTemplate inserts via
+		// qtx.CreateAgent directly, bypassing those validators, so without this
+		// a tampered/legacy manifest could persist a forbidden arg
+		// (--dangerously-skip-permissions) or a banned env key that the daemon
+		// would later feed to the claude CLI. custom_env is reset to {} below
+		// (so today only the args half is reachable), but validate both for
+		// defense in depth so an unvalidated row never persists.
+		if cargs, err := unmarshalArgs(ma.CustomArgs); err != nil {
+			return dbgen.Project{}, fmt.Errorf("fork: agent %q custom_args: %w", ma.Handle, err)
+		} else if err := validateAgentArgs(cargs); err != nil {
+			return dbgen.Project{}, fmt.Errorf("fork: agent %q: %w", ma.Handle, err)
+		}
+		if cenv, err := unmarshalEnv(ma.customEnv); err != nil {
+			return dbgen.Project{}, fmt.Errorf("fork: agent %q custom_env: %w", ma.Handle, err)
+		} else if err := validateAgentEnv(cenv); err != nil {
+			return dbgen.Project{}, fmt.Errorf("fork: agent %q: %w", ma.Handle, err)
+		}
 		newAg, err := qtx.CreateAgent(ctx, dbgen.CreateAgentParams{
 			WorkspaceID:  targetWsID,
 			RuntimeID:    boundRuntime,
@@ -933,6 +952,34 @@ func nonNilJSON(b json.RawMessage, fallback string) []byte {
 		return []byte(fallback)
 	}
 	return []byte(b)
+}
+
+// unmarshalArgs decodes a manifest custom_args JSONB ([]string, possibly
+// null/empty) so ForkTemplate can re-run validateAgentArgs on it before the
+// cloned row is persisted. Empty/null → nil slice (validates trivially).
+func unmarshalArgs(b json.RawMessage) ([]string, error) {
+	if len(b) == 0 || string(b) == "null" {
+		return nil, nil
+	}
+	var args []string
+	if err := json.Unmarshal(b, &args); err != nil {
+		return nil, err
+	}
+	return args, nil
+}
+
+// unmarshalEnv decodes a manifest custom_env JSONB (map[string]string,
+// possibly null/empty) so ForkTemplate can re-run validateAgentEnv on it.
+// Empty/null → nil map (validates trivially).
+func unmarshalEnv(b json.RawMessage) (map[string]string, error) {
+	if len(b) == 0 || string(b) == "null" {
+		return nil, nil
+	}
+	var env map[string]string
+	if err := json.Unmarshal(b, &env); err != nil {
+		return nil, err
+	}
+	return env, nil
 }
 
 // strPtrToText converts a manifest *string model into the pgtype.Text the agent

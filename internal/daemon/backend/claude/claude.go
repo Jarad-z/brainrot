@@ -43,6 +43,20 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 	// is inherited as-is, so globally installed plugins, hooks, and CLAUDE.md
 	// also load (this is intentional — accepted trade-off after dropping the
 	// per-task isolated HOME).
+	//
+	// Re-validate the snapshot's custom env/args against the same allowlist
+	// the service enforces on agent create/update, BEFORE building cmd.Env /
+	// args. The daemon must never trust a snapshot — a cloned/forked agent
+	// can carry an unvalidated row past the service validator, and we spawn
+	// with bypassPermissions by default, so a banned env key or a
+	// --dangerously-skip-permissions arg is RCE-on-host. Refuse the run on
+	// violation rather than spawn claude with it.
+	if err := validateSnapshotArgs(task.CustomArgs); err != nil {
+		return err
+	}
+	if err := validateSnapshotEnv(task.CustomEnv); err != nil {
+		return err
+	}
 	args := []string{"-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"}
 	if task.Model != "" {
 		args = append(args, "--model", task.Model)
@@ -442,6 +456,68 @@ func prependPathDir(env []string, dir string) []string {
 		}
 	}
 	return append(out, "PATH="+dir)
+}
+
+// dangerArgs / allowedEnvPrefixes / bannedEnvKeys mirror the authoritative
+// service-side allowlist (internal/service/agent_validate.go) as defense in
+// depth. The service validates custom_env / custom_args on agent
+// create/update, but the daemon must NEVER trust a snapshot's contents:
+// there is at least one in-tree path that re-inserts cloned agents bypassing
+// the service validator (ProjectMarketplace.ForkTemplate), and the daemon
+// spawns claude with --permission-mode bypassPermissions by default, so an
+// unvalidated env key or a --dangerously-skip-permissions arg is
+// RCE-on-host. Re-validate here, before building cmd.Env / args, and refuse
+// the run on any violation — same rationale as the name-regex check below.
+// Kept as independent copies (not an import of the service package) so the
+// daemon binary does not pull in the whole service layer.
+var dangerArgs = map[string]struct{}{
+	"--dangerously-skip-permissions": {},
+}
+
+var allowedEnvPrefixes = []string{"ANTHROPIC_", "MCP_", "CLAUDE_"}
+
+var bannedEnvKeys = map[string]struct{}{
+	"PATH":              {},
+	"HOME":              {},
+	"USER":              {},
+	"LD_PRELOAD":        {},
+	"LD_LIBRARY_PATH":   {},
+	"DYLD_LIBRARY_PATH": {},
+}
+
+// validateSnapshotArgs rejects any custom arg the daemon must never pass to
+// the claude CLI (they bypass safety controls). Mirrors
+// service.validateAgentArgs.
+func validateSnapshotArgs(args []string) error {
+	for _, a := range args {
+		if _, bad := dangerArgs[a]; bad {
+			return fmt.Errorf("snapshot custom_args: argument %q is forbidden (danger)", a)
+		}
+	}
+	return nil
+}
+
+// validateSnapshotEnv rejects banned keys (PATH/HOME/LD_PRELOAD/...) and any
+// key outside the vendor-namespaced allowlist (ANTHROPIC_*/MCP_*/CLAUDE_*),
+// so a snapshot can't override the process environment. Mirrors
+// service.validateAgentEnv.
+func validateSnapshotEnv(env map[string]string) error {
+	for k := range env {
+		if _, bad := bannedEnvKeys[k]; bad {
+			return fmt.Errorf("snapshot custom_env: key %q is forbidden", k)
+		}
+		ok := false
+		for _, p := range allowedEnvPrefixes {
+			if strings.HasPrefix(k, p) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return fmt.Errorf("snapshot custom_env: key %q not in allow-list (must start with one of %v)", k, allowedEnvPrefixes)
+		}
+	}
+	return nil
 }
 
 // skillNameRE is duplicated from internal/service/agent.go as defense in
