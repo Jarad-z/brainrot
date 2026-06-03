@@ -167,9 +167,20 @@ func (s *Run) triggerCrossCardCallback(ctx context.Context, run dbgen.AgentTaskQ
 	// the @mention dispatch path. Only if Jeff is bound to a runtime (unbound →
 	// degrade to message-only, no wake). EnqueueTask's ON CONFLICT DO NOTHING
 	// means if Jeff already has an active run on the main card, the second
-	// callback's message still landed above; the enqueue is silently skipped
-	// (the accumulated callbacks are visible when Jeff's current run finishes).
-	// All errors swallowed — a wake failure must never fail run completion.
+	// callback's message still landed above; the enqueue is silently skipped.
+	// CB-5: there is NO mechanism that re-wakes Jeff when its current run
+	// finishes — Run.Complete re-dispatches only via promoteQueued, which selects
+	// role='user' queued messages, and these callbacks are role='system' and
+	// never marked queued (and a main-card completion is skipped by the
+	// card.Kind=="normal" auto-callback gate). The dropped callback's message is
+	// durably persisted and visible in card history, but it is only acted on when
+	// Jeff is next re-enqueued by some OTHER trigger (a user message or a later
+	// sub-card completion), not automatically at this run's completion. A
+	// strictly-last callback with no subsequent main-card activity can therefore
+	// sit unprocessed (a known liveness gap; re-wake-on-completion is a deferred
+	// follow-up that must not teach promoteQueued about system messages, per
+	// design spec §10.2). All errors swallowed — a wake failure must never fail
+	// run completion.
 	if jeff, jErr := s.q.GetAgent(ctx, *main.ManagerAgentID); jErr == nil && jeff.RuntimeID != nil {
 		snap, _ := marshalAgentSnapshot(jeff)
 		triggerID := sysMsg.ID

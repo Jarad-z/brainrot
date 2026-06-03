@@ -270,7 +270,11 @@ func (s *Task) FireManualCallback(ctx context.Context, caller, taskID uuid.UUID)
 	}
 	// Wake Jeff (best-effort; mirror triggerCrossCardCallback). Unbound → skip.
 	// A wake failure must never fail the manual callback (the message already
-	// posted). ON CONFLICT DO NOTHING handles "Jeff already has an active run".
+	// posted). ON CONFLICT DO NOTHING dedupes when "Jeff already has an active
+	// run": the message landed above but the enqueue is skipped. CB-5: that
+	// dropped callback is NOT consumed automatically at Jeff's current run
+	// completion — it waits until Jeff is next re-enqueued by some other trigger
+	// (see the CB-5 note in triggerCrossCardCallback for the full liveness gap).
 	if jeff, jErr := s.q.GetAgent(ctx, *main.ManagerAgentID); jErr == nil && jeff.RuntimeID != nil {
 		snap, _ := marshalAgentSnapshot(jeff)
 		triggerID := sysMsg.ID
