@@ -1627,3 +1627,14 @@ git add -A && git commit -m "fix: address code-review findings on cross-card cal
 - **WIP model-pin (shipped, integration-asserted):** `Project.Create` pins the auto-provisioned per-project Jeff agent's `Model` to the full CLI id `claude-opus-4-7` (project.go), asserted by `project_callback_test.go` (`//go:build integration`). This is exercised by `go test -tags=integration` only — `go test -short ./...` does not cover it (see the WIP-1 verification note).
 - **Known follow-ups not in this milestone:** `frontend2` per-card auto_callback toggle UI (the switch) — the field + PATCH ship here, the toggle control is a small follow-up once a settings surface exists; re-waking Jeff when a concurrent callback was deduped (ON CONFLICT) while Jeff was mid-run is a deferred liveness follow-up (must not teach `promoteQueued` about system messages, per spec §10.2). The independent `author_id` CLI bug (BACKEND_GAPS #37) is out of scope.
 - **Type consistency:** sqlc-generated names (`CreateMainCardParams`, `SetMainCardManagerParams`, `SetTaskAutoCallbackParams`, `GetLatestTerminalRunForCard`) must be confirmed against generated output after each `sqlc generate` — adjust call sites if sqlc pluralizes/cases differently. `latestRunOutcome` shape is identical in store (Task 13) and component (Task 14).
+
+---
+
+## WIP-1 verification record (model-pin)
+
+> Resolves the forward reference above ("see the WIP-1 verification note"). Per code-review spec `WIP-1`, the model-pin's only assertion (`project_callback_test.go:41-43`) is `//go:build integration`, so `go test -short ./...` — the green bar the WIP shipped under — proves nothing about it. The pin must be verified under the integration tag against the Docker DB before committing.
+
+- **What is pinned:** `Project.Create` sets the auto-provisioned per-project Jeff agent's `Model` to the full CLI id `claude-opus-4-7` (`internal/service/project.go:63-66`), matching the convention in `docs/API.md` and `seed_qa.sql`. The daemon passes it verbatim as `claude --model claude-opus-4-7`.
+- **Verification command:** `go test -tags=integration -run TestProjectCreate_ProvisionsMainCardAndJeff ./internal/service/` (Docker Postgres on `:5433`; testcontainers spins its own ephemeral DB).
+- **Result (2026-06-03):** `--- PASS: TestProjectCreate_ProvisionsMainCardAndJeff (6.11s)` — the test reads back the provisioned Jeff agent and asserts `jeff.Model.Valid && jeff.Model.String == "claude-opus-4-7"`. Full gate (`go vet ./...`, `go build ./...`, `go test -short ./...`) also green.
+- **Standing note:** any future change to the pinned model or to Jeff provisioning must be re-verified under `-tags=integration`; `-short` does not exercise the assertion.
