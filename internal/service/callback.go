@@ -76,6 +76,83 @@ func buildCallbackContent(in callbackInput) map[string]any {
 	}
 }
 
+// wakeManagerAgent enqueues a run on the project's main card for its bound
+// manager agent (Jeff), mirroring the @mention dispatch path. It is the single
+// home for the cross-card callback "wake Jeff" tail that the auto path
+// (Run.triggerCrossCardCallback) and the manual path (Task.FireManualCallback)
+// previously duplicated byte-for-byte (IMP-1). The only per-call difference is
+// workspaceID (run.WorkspaceID for the auto path, project.WorkspaceID for the
+// manual path); both are passed in by the caller.
+//
+// Best-effort discipline (per the callback subsystem rules): this never returns
+// an error and must never fail run completion or the manual callback. Every
+// failure is logged (IMP-4) but swallowed. Preconditions checked by the caller
+// (main card resolved, ManagerAgentID non-nil, the callback system message
+// already inserted) are assumed; main.ManagerAgentID must be non-nil.
+//
+// runID is used only for log context so a missed wake is diagnosable;
+// triggerMsgID becomes the new run's trigger_message_id.
+func wakeManagerAgent(
+	ctx context.Context,
+	q *dbgen.Queries,
+	workspaceID uuid.UUID,
+	main dbgen.TaskCard,
+	triggerMsgID uuid.UUID,
+	runID uuid.UUID,
+) {
+	// Only if Jeff is bound to a runtime (unbound → degrade to message-only, no
+	// wake). EnqueueTask's ON CONFLICT DO NOTHING means if Jeff already has an
+	// active run on the main card, the callback's message still landed; the
+	// enqueue is silently skipped.
+	//
+	// CB-5: there is NO mechanism that re-wakes Jeff when its current run
+	// finishes — Run.Complete re-dispatches only via promoteQueued, which selects
+	// role='user' queued messages, and these callbacks are role='system' and
+	// never marked queued (and a main-card completion is skipped by the
+	// card.Kind=="normal" auto-callback gate). The dropped callback's message is
+	// durably persisted and visible in card history, but it is only acted on when
+	// Jeff is next re-enqueued by some OTHER trigger (a user message or a later
+	// sub-card completion), not automatically at this run's completion. A
+	// strictly-last callback with no subsequent main-card activity can therefore
+	// sit unprocessed (a known liveness gap; re-wake-on-completion is a deferred
+	// follow-up that must not teach promoteQueued about system messages, per
+	// design spec §10.2).
+	jeff, jErr := q.GetAgent(ctx, *main.ManagerAgentID)
+	if jErr != nil {
+		// IMP-4: cannot load the manager agent → message landed but Jeff is not
+		// woken. Log so the missed wake is diagnosable.
+		log.Printf("callback: run %s: load manager agent %s for main card %s: %v", runID, *main.ManagerAgentID, main.ID, jErr)
+		return
+	}
+	if jeff.RuntimeID == nil {
+		// IMP-4: manager agent has no bound runtime → degrade to message-only (no
+		// wake). Expected when Jeff is unbound, but log so a missing wake is not a
+		// silent mystery.
+		log.Printf("callback: run %s: manager agent %s on main card %s has no bound runtime; message posted, no wake", runID, jeff.ID, main.ID)
+		return
+	}
+	snap, _ := marshalAgentSnapshot(jeff)
+	tid := triggerMsgID
+	if _, eErr := q.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
+		WorkspaceID:      workspaceID,
+		TaskCardID:       main.ID,
+		AgentID:          *main.ManagerAgentID,
+		RuntimeID:        *jeff.RuntimeID,
+		TriggerMessageID: &tid,
+		AgentSnapshot:    snap,
+		SessionID:        resumeSession(ctx, q, main.ID, *main.ManagerAgentID),
+	}); errors.Is(eErr, pgx.ErrNoRows) {
+		// IMP-4: ON CONFLICT DO NOTHING returns no row when Jeff already has an
+		// active run on the main card — expected dedupe (see CB-5), not a failure.
+		// Log at info level so the deferred-aggregation case is visible.
+		log.Printf("callback: run %s: manager wake on main card %s deduped (active run exists); message posted, no new wake", runID, main.ID)
+	} else if eErr != nil {
+		// IMP-4: a genuine enqueue error means the wake was dropped — log so the
+		// missed wake is diagnosable.
+		log.Printf("callback: run %s: enqueue manager wake on main card %s: %v", runID, main.ID, eErr)
+	}
+}
+
 // maxCallbackDepth is the intended ceiling for a callback→Jeff→dispatch→callback
 // chain. CB-4: this ceiling is currently DEAD CODE / loop protection that does
 // not function. The only caller (run.go's auto path) seeds depth=0 and the
@@ -173,55 +250,11 @@ func (s *Run) triggerCrossCardCallback(ctx context.Context, run dbgen.AgentTaskQ
 		return
 	}
 
-	// Wake Jeff: enqueue a run on the main card for the manager agent, mirroring
-	// the @mention dispatch path. Only if Jeff is bound to a runtime (unbound →
-	// degrade to message-only, no wake). EnqueueTask's ON CONFLICT DO NOTHING
-	// means if Jeff already has an active run on the main card, the second
-	// callback's message still landed above; the enqueue is silently skipped.
-	// CB-5: there is NO mechanism that re-wakes Jeff when its current run
-	// finishes — Run.Complete re-dispatches only via promoteQueued, which selects
-	// role='user' queued messages, and these callbacks are role='system' and
-	// never marked queued (and a main-card completion is skipped by the
-	// card.Kind=="normal" auto-callback gate). The dropped callback's message is
-	// durably persisted and visible in card history, but it is only acted on when
-	// Jeff is next re-enqueued by some OTHER trigger (a user message or a later
-	// sub-card completion), not automatically at this run's completion. A
-	// strictly-last callback with no subsequent main-card activity can therefore
-	// sit unprocessed (a known liveness gap; re-wake-on-completion is a deferred
-	// follow-up that must not teach promoteQueued about system messages, per
-	// design spec §10.2). All errors swallowed — a wake failure must never fail
+	// IMP-1: wake Jeff via the single shared helper (the auto and manual callback
+	// paths both delegate here, so the wake/dedupe/logging logic has one home).
+	// All errors are swallowed inside the helper — a wake failure must never fail
 	// run completion.
-	if jeff, jErr := s.q.GetAgent(ctx, *main.ManagerAgentID); jErr != nil {
-		// IMP-4: cannot load the manager agent → message landed but Jeff is not
-		// woken. Log so the missed wake is diagnosable.
-		log.Printf("callback: run %s: load manager agent %s for main card %s: %v", run.ID, *main.ManagerAgentID, main.ID, jErr)
-	} else if jeff.RuntimeID == nil {
-		// IMP-4: manager agent has no bound runtime → degrade to message-only (no
-		// wake). Expected when Jeff is unbound, but log so a missing wake is not a
-		// silent mystery.
-		log.Printf("callback: run %s: manager agent %s on main card %s has no bound runtime; message posted, no wake", run.ID, jeff.ID, main.ID)
-	} else {
-		snap, _ := marshalAgentSnapshot(jeff)
-		triggerID := sysMsg.ID
-		if _, eErr := s.q.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
-			WorkspaceID:      run.WorkspaceID,
-			TaskCardID:       main.ID,
-			AgentID:          *main.ManagerAgentID,
-			RuntimeID:        *jeff.RuntimeID,
-			TriggerMessageID: &triggerID,
-			AgentSnapshot:    snap,
-			SessionID:        resumeSession(ctx, s.q, main.ID, *main.ManagerAgentID),
-		}); errors.Is(eErr, pgx.ErrNoRows) {
-			// IMP-4: ON CONFLICT DO NOTHING returns no row when Jeff already has an
-			// active run on the main card — expected dedupe (see CB-5), not a
-			// failure. Log at info level so the deferred-aggregation case is visible.
-			log.Printf("callback: run %s: manager wake on main card %s deduped (active run exists); message posted, no new wake", run.ID, main.ID)
-		} else if eErr != nil {
-			// IMP-4: a genuine enqueue error means the wake was dropped — log so the
-			// missed wake is diagnosable.
-			log.Printf("callback: run %s: enqueue manager wake on main card %s: %v", run.ID, main.ID, eErr)
-		}
-	}
+	wakeManagerAgent(ctx, s.q, run.WorkspaceID, main, sysMsg.ID, run.ID)
 
 	if s.bus != nil {
 		s.bus.Publish(events.Event{
