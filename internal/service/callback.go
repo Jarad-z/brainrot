@@ -107,12 +107,12 @@ func (s *Run) triggerCrossCardCallback(ctx context.Context, run dbgen.AgentTaskQ
 	lastText := ""
 	if status == "done" {
 		runIDForQuery := run.ID
-		if raw, err := s.q.GetLastAssistantTextForRun(ctx, &runIDForQuery); err == nil {
-			var c struct {
-				Text string `json:"text"`
-			}
-			_ = json.Unmarshal(raw, &c)
-			lastText = c.Text
+		// GetLastAssistantTextForRun already extracts the nested text from the
+		// two-level daemon wire shape ({type, payload-stringified-json}) and
+		// filters to the last assistant_text row, so no client-side decode is
+		// needed. Returns ErrNoRows when the run produced no assistant_text.
+		if txt, err := s.q.GetLastAssistantTextForRun(ctx, &runIDForQuery); err == nil {
+			lastText = txt
 		}
 	}
 	errText := ""

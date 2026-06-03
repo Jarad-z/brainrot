@@ -79,7 +79,13 @@ type Querier interface {
 	// Used by mention validation: resolve "@handle" within a workspace to an install row
 	// where COALESCE(alias_handle, source_agent.handle) = $2.
 	GetInstallByAliasInWorkspace(ctx context.Context, arg GetInstallByAliasInWorkspaceParams) (GetInstallByAliasInWorkspaceRow, error)
-	GetLastAssistantTextForRun(ctx context.Context, taskRunID *uuid.UUID) ([]byte, error)
+	// Returns the text of the run's last assistant_text message. Daemon agent
+	// messages are stored as {"type": ev.Type, "payload": <stringified-json>}
+	// (runner.go), so for an assistant_text row the human text lives at
+	// (content->>'payload')::jsonb->>'text'. The type filter is required: a claude
+	// turn usually ends with a `result`/`tool_result` agent row, so ordering by seq
+	// without the filter returns the trailing frame, not the assistant's last text.
+	GetLastAssistantTextForRun(ctx context.Context, taskRunID *uuid.UUID) (string, error)
 	GetLatestTerminalRunForCard(ctx context.Context, taskCardID uuid.UUID) (AgentTaskQueue, error)
 	GetMainCardByProject(ctx context.Context, projectID uuid.UUID) (TaskCard, error)
 	GetMemberRole(ctx context.Context, arg GetMemberRoleParams) (string, error)

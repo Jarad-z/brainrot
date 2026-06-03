@@ -239,12 +239,11 @@ func (s *Task) FireManualCallback(ctx context.Context, caller, taskID uuid.UUID)
 	lastText := ""
 	if run.Status == "done" {
 		rid := run.ID
-		if raw, err := s.q.GetLastAssistantTextForRun(ctx, &rid); err == nil {
-			var c struct {
-				Text string `json:"text"`
-			}
-			_ = json.Unmarshal(raw, &c)
-			lastText = c.Text
+		// GetLastAssistantTextForRun already extracts the nested text from the
+		// two-level daemon wire shape and filters to the last assistant_text row
+		// (mirror of triggerCrossCardCallback). ErrNoRows → no text, leave empty.
+		if txt, err := s.q.GetLastAssistantTextForRun(ctx, &rid); err == nil {
+			lastText = txt
 		}
 	}
 	errText := ""

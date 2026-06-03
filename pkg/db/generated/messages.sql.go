@@ -45,17 +45,26 @@ func (q *Queries) ClearMessageQueued(ctx context.Context, id uuid.UUID) error {
 }
 
 const getLastAssistantTextForRun = `-- name: GetLastAssistantTextForRun :one
-SELECT content FROM message
- WHERE task_run_id = $1 AND role = 'agent'
+SELECT COALESCE((content->>'payload')::jsonb->>'text', '')::text AS text
+  FROM message
+ WHERE task_run_id = $1
+   AND role = 'agent'
+   AND content->>'type' = 'assistant_text'
  ORDER BY seq DESC NULLS LAST, created_at DESC
  LIMIT 1
 `
 
-func (q *Queries) GetLastAssistantTextForRun(ctx context.Context, taskRunID *uuid.UUID) ([]byte, error) {
+// Returns the text of the run's last assistant_text message. Daemon agent
+// messages are stored as {"type": ev.Type, "payload": <stringified-json>}
+// (runner.go), so for an assistant_text row the human text lives at
+// (content->>'payload')::jsonb->>'text'. The type filter is required: a claude
+// turn usually ends with a `result`/`tool_result` agent row, so ordering by seq
+// without the filter returns the trailing frame, not the assistant's last text.
+func (q *Queries) GetLastAssistantTextForRun(ctx context.Context, taskRunID *uuid.UUID) (string, error) {
 	row := q.db.QueryRow(ctx, getLastAssistantTextForRun, taskRunID)
-	var content []byte
-	err := row.Scan(&content)
-	return content, err
+	var text string
+	err := row.Scan(&text)
+	return text, err
 }
 
 const getMessage = `-- name: GetMessage :one
