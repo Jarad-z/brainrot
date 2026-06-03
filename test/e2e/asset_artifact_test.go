@@ -75,7 +75,7 @@ func TestE2E_AssetAndArtifact(t *testing.T) {
 	}, 10*time.Second, 100*time.Millisecond)
 
 	const artifactContent = "daemon log line\n"
-	artID, err := h.Artifact.UploadFromDaemon(ctx, runID, "log.txt", "text/plain",
+	artID, err := h.Artifact.UploadFromDaemon(ctx, rts[0].ID, runID, "log.txt", "text/plain",
 		bytes.NewReader([]byte(artifactContent)))
 	require.NoError(t, err)
 	require.NotEqual(t, uuid.Nil, artID, "artifact ID must be non-nil")

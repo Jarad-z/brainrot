@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -109,7 +110,15 @@ func (h *TaskHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	caller := middleware.MustUserID(r.Context())
 	if err := h.Svc.FireManualCallback(r.Context(), caller, id); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		// Distinguish RBAC denials from bad input (mirror agent.go/artifact.go):
+		// a viewer/non-member must get 403, not 400. The service's remaining
+		// untyped errors ("no main card" / "no terminal run") stay 400 until they
+		// get typed sentinels (see CODE_REVIEW_SPEC CB-6 optional refinement).
+		code := http.StatusBadRequest
+		if errors.Is(err, service.ErrForbidden) {
+			code = http.StatusForbidden
+		}
+		http.Error(w, err.Error(), code)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

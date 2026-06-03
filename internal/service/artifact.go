@@ -30,11 +30,16 @@ func NewArtifact(pool *pgxpool.Pool, q *dbgen.Queries, bs blob.BlobStore) *Artif
 func (a *Artifact) WithBus(b *events.Bus) *Artifact { a.bus = b; return a }
 
 // UploadFromDaemon stores the file and inserts an artifact row keyed to the run.
-func (a *Artifact) UploadFromDaemon(ctx context.Context, runID uuid.UUID, filename, mime string, src io.Reader) (uuid.UUID, error) {
-	run, err := a.q.GetRun(ctx, runID)
+//
+// runtimeID is the authenticated caller (middleware.RuntimeFromCtx). The run is
+// looked up scoped to that runtime so a runtime cannot attach artifacts to a
+// run it does not own; on mismatch we return ErrRunNotForRuntime before any
+// blob is stored or row written.
+func (a *Artifact) UploadFromDaemon(ctx context.Context, runtimeID, runID uuid.UUID, filename, mime string, src io.Reader) (uuid.UUID, error) {
+	run, err := a.q.GetRunForRuntime(ctx, dbgen.GetRunForRuntimeParams{ID: runID, RuntimeID: runtimeID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return uuid.Nil, ErrNotMember
+			return uuid.Nil, ErrRunNotForRuntime
 		}
 		return uuid.Nil, err
 	}

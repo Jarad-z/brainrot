@@ -9,7 +9,32 @@ import (
 	"github.com/zhangtema/brainrot/internal/service"
 )
 
-type AuthHandler struct{ Svc *service.Auth }
+type AuthHandler struct {
+	Svc *service.Auth
+	// SecureCookies controls the `Secure` attribute on the session cookie.
+	// It MUST be true for any non-loopback deployment so the session token
+	// never rides a plaintext/downgraded connection (the cookie value is a
+	// directly replayable bearer credential). It is config-driven from
+	// cmd/server (SESSION_COOKIE_SECURE, default true). See SEC-3 in
+	// docs/CODE_REVIEW_SPEC.md and the deployment notes in docs/ARCHITECTURE.md.
+	SecureCookies bool
+}
+
+// sessionCookie builds the session cookie with the security attributes that
+// every path (login set, logout clear) must share: HttpOnly, SameSite=Lax,
+// and a config-driven Secure flag. Keeping this in one helper guarantees the
+// flags can't drift between set and clear.
+func sessionCookie(value string, expires time.Time, secure bool) *http.Cookie {
+	return &http.Cookie{
+		Name:     middleware.SessionCookieName,
+		Value:    value,
+		Path:     "/",
+		Expires:  expires,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	}
+}
 
 type registerReq struct {
 	Email    string `json:"email"`
@@ -47,15 +72,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     middleware.SessionCookieName,
-		Value:    tok,
-		Path:     "/",
-		Expires:  exp,
-		HttpOnly: true,
-		Secure:   false,
-		SameSite: http.SameSiteLaxMode,
-	})
+	http.SetCookie(w, sessionCookie(tok, exp, h.SecureCookies))
 	// Body intentionally empty: token is delivered via HttpOnly cookie only,
 	// never echoed in the response body. See docs/BACKEND_GAPS.md #7.
 	w.WriteHeader(http.StatusNoContent)
@@ -71,13 +88,7 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	if tok != "" {
 		_ = h.Svc.Logout(r.Context(), tok)
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     middleware.SessionCookieName,
-		Value:    "",
-		Path:     "/",
-		Expires:  time.Unix(0, 0),
-		HttpOnly: true,
-	})
+	http.SetCookie(w, sessionCookie("", time.Unix(0, 0), h.SecureCookies))
 	w.WriteHeader(http.StatusNoContent)
 }
 

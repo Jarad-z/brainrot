@@ -298,11 +298,11 @@ func TestForkTemplate_FullRoundTrip(t *testing.T) {
 	_, runs, err := fs.msgS.AppendUser(ctx, srcOwner, srcCard.ID, "go @writer", []string{writer.ID.String()})
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
-	_, err = fs.run.AppendAgentMessage(ctx, runs[0].RunID, 1, map[string]any{
+	_, err = fs.run.AppendAgentMessage(ctx, srcRuntime, runs[0].RunID, 1, map[string]any{
 		"type": "assistant_text", "text": "on it",
 	})
 	require.NoError(t, err)
-	require.NoError(t, fs.run.Complete(ctx, runs[0].RunID, "done", "", "SRC-SESSION"))
+	require.NoError(t, fs.run.Complete(ctx, srcRuntime, runs[0].RunID, "done", "", "SRC-SESSION"))
 
 	tplID := fs.makePublicTemplate(t, ctx, srcProj.ID, srcOwner, "Round Trip Template")
 
@@ -413,9 +413,9 @@ func TestForkTemplate_BindingPaths(t *testing.T) {
 	_, runs, err := fs.msgS.AppendUser(ctx, srcOwner, srcCard.ID, "go @writer", []string{writer.ID.String()})
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
-	_, err = fs.run.AppendAgentMessage(ctx, runs[0].RunID, 1, map[string]any{"type": "assistant_text", "text": "ok"})
+	_, err = fs.run.AppendAgentMessage(ctx, srcRuntime, runs[0].RunID, 1, map[string]any{"type": "assistant_text", "text": "ok"})
 	require.NoError(t, err)
-	require.NoError(t, fs.run.Complete(ctx, runs[0].RunID, "done", "", "S"))
+	require.NoError(t, fs.run.Complete(ctx, srcRuntime, runs[0].RunID, "done", "", "S"))
 
 	tplID := fs.makePublicTemplate(t, ctx, srcProj.ID, srcOwner, "Bind Template")
 
@@ -576,11 +576,11 @@ func TestForkedHistoryIsInert(t *testing.T) {
 	_, runs, err := fs.msgS.AppendUser(ctx, srcOwner, srcCard.ID, "go @writer", []string{writer.ID.String()})
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
-	_, err = fs.run.AppendAgentMessage(ctx, runs[0].RunID, 1, map[string]any{
+	_, err = fs.run.AppendAgentMessage(ctx, srcRuntime, runs[0].RunID, 1, map[string]any{
 		"type": "assistant_text", "text": "on it",
 	})
 	require.NoError(t, err)
-	require.NoError(t, fs.run.Complete(ctx, runs[0].RunID, "done", "", "SRC-SESSION"))
+	require.NoError(t, fs.run.Complete(ctx, srcRuntime, runs[0].RunID, "done", "", "SRC-SESSION"))
 
 	tplID := fs.makePublicTemplate(t, ctx, srcProj.ID, srcOwner, "Inert Template")
 
@@ -685,15 +685,15 @@ func TestForkedAuthorshipAndOrdering(t *testing.T) {
 	_, runsA, err := fs.msgS.AppendUser(ctx, srcOwner, cardA.ID, "alpha @writer", []string{writer.ID.String()})
 	require.NoError(t, err)
 	require.Len(t, runsA, 1)
-	_, err = fs.run.AppendAgentMessage(ctx, runsA[0].RunID, 1, map[string]any{
+	_, err = fs.run.AppendAgentMessage(ctx, srcRuntime, runsA[0].RunID, 1, map[string]any{
 		"type": "assistant_text", "text": "writer-msg-1",
 	})
 	require.NoError(t, err)
-	_, err = fs.run.AppendAgentMessage(ctx, runsA[0].RunID, 2, map[string]any{
+	_, err = fs.run.AppendAgentMessage(ctx, srcRuntime, runsA[0].RunID, 2, map[string]any{
 		"type": "tool_use", "text": "writer-msg-2",
 	})
 	require.NoError(t, err)
-	require.NoError(t, fs.run.Complete(ctx, runsA[0].RunID, "done", "", "A-SESSION"))
+	require.NoError(t, fs.run.Complete(ctx, srcRuntime, runsA[0].RunID, "done", "", "A-SESSION"))
 
 	// --- Card B: user @editor, editor replies. Distinct content from A, and a
 	// second authoring agent so gap 1 covers "an agent that only authored". ---
@@ -702,11 +702,11 @@ func TestForkedAuthorshipAndOrdering(t *testing.T) {
 	_, runsB, err := fs.msgS.AppendUser(ctx, srcOwner, cardB.ID, "bravo @editor", []string{editor.ID.String()})
 	require.NoError(t, err)
 	require.Len(t, runsB, 1)
-	_, err = fs.run.AppendAgentMessage(ctx, runsB[0].RunID, 1, map[string]any{
+	_, err = fs.run.AppendAgentMessage(ctx, srcRuntime, runsB[0].RunID, 1, map[string]any{
 		"type": "assistant_text", "text": "editor-msg-1",
 	})
 	require.NoError(t, err)
-	require.NoError(t, fs.run.Complete(ctx, runsB[0].RunID, "done", "", "B-SESSION"))
+	require.NoError(t, fs.run.Complete(ctx, srcRuntime, runsB[0].RunID, "done", "", "B-SESSION"))
 
 	tplID := fs.makePublicTemplate(t, ctx, srcProj.ID, srcOwner, "Auth Template")
 

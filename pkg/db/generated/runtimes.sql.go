@@ -279,13 +279,26 @@ func (q *Queries) ReplaceRuntimeSecret(ctx context.Context, arg ReplaceRuntimeSe
 	return i, err
 }
 
-const revokeRuntime = `-- name: RevokeRuntime :exec
-UPDATE agent_runtime SET revoked = true, online = false WHERE id = $1
+const revokeRuntime = `-- name: RevokeRuntime :execrows
+UPDATE agent_runtime SET revoked = true, online = false
+WHERE id = $1 AND workspace_id = $2
 `
 
-func (q *Queries) RevokeRuntime(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, revokeRuntime, id)
-	return err
+type RevokeRuntimeParams struct {
+	ID          uuid.UUID `json:"id"`
+	WorkspaceID uuid.UUID `json:"workspace_id"`
+}
+
+// Workspace-scoped revoke: the workspace_id predicate ensures a caller cannot
+// revoke a runtime that lives in a different workspace even if they pass a valid
+// runtime id. Returns rows affected so the service can distinguish "revoked" from
+// "no such runtime in this workspace" (zero rows).
+func (q *Queries) RevokeRuntime(ctx context.Context, arg RevokeRuntimeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeRuntime, arg.ID, arg.WorkspaceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setRuntimeOnline = `-- name: SetRuntimeOnline :exec

@@ -260,6 +260,41 @@ func TestValidateSubagents_RejectsWindowsReservedName(t *testing.T) {
 	require.ErrorContains(t, err, "Windows")
 }
 
+func TestValidateModel(t *testing.T) {
+	// Empty = "no model pin" → textOrNull stores NULL, daemon drops the flag.
+	require.NoError(t, validateModel(""))
+
+	// Real aliases the daemon actually passes to `claude --model`.
+	require.NoError(t, validateModel("claude-opus-4-7"))
+	require.NoError(t, validateModel("claude-3.5-sonnet"))
+	require.NoError(t, validateModel("anthropic.claude:v1"))
+	require.NoError(t, validateModel("Sonnet"))
+	require.NoError(t, validateModel("model_1"))
+
+	// Leading `-` must be rejected — the whole point of the validator is
+	// that the value can never be parsed as a separate CLI flag.
+	require.Error(t, validateModel("-rf"))
+	require.Error(t, validateModel("--dangerously-skip-permissions"))
+
+	// Other first-char punctuation is likewise rejected (first char must be
+	// alphanumeric).
+	require.Error(t, validateModel(".hidden"))
+	require.Error(t, validateModel(":scoped"))
+	require.Error(t, validateModel("_under"))
+
+	// Charset violations anywhere in the string.
+	require.Error(t, validateModel("with space"))
+	require.Error(t, validateModel("a/b"))
+	require.Error(t, validateModel("a;b"))
+	require.Error(t, validateModel("a$b"))
+	require.Error(t, validateModel("模型"))
+
+	// Length: 64 chars exactly = pass, 65 = fail (limit is the {0,63}
+	// quantifier after the mandatory first char → 64 total).
+	require.NoError(t, validateModel("a"+strings.Repeat("b", 63)))
+	require.Error(t, validateModel("a"+strings.Repeat("b", 64)))
+}
+
 func TestIsEmptyJSONObject(t *testing.T) {
 	require.True(t, isEmptyJSONObject([]byte("{}")))
 	require.True(t, isEmptyJSONObject([]byte("  {  } ")))

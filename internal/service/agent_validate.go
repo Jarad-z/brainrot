@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -191,6 +192,31 @@ func validateHandle(h string) error {
 			continue
 		}
 		return fmt.Errorf("agent: handle has invalid char %q", r)
+	}
+	return nil
+}
+
+// modelRE is the conservative charset for an agent's claude `--model`
+// operand. The first character MUST be alphanumeric so the value can never
+// be mistaken for a CLI flag (a leading `-` is rejected); subsequent
+// characters allow the punctuation real model aliases use
+// (e.g. `claude-opus-4-7`, `claude-3.5-sonnet`, `anthropic.claude:v1`).
+// Length cap 64 matches the other name-shaped validators.
+var modelRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
+
+// validateModel guards the free-text agent `Model` field before it reaches
+// `claude --model <model>` on the daemon. Empty is allowed: `textOrNull`
+// then stores NULL and the daemon's `if task.Model != ""` guard drops the
+// flag entirely. A non-empty value must match modelRE — in particular a
+// leading `-` is rejected so the value can never be parsed as a separate
+// flag if arg ordering ever changes (defense-in-depth against arg injection,
+// mirroring the dangerArgs/bannedEnvKeys hardening on the same CLI).
+func validateModel(s string) error {
+	if s == "" {
+		return nil
+	}
+	if !modelRE.MatchString(s) {
+		return fmt.Errorf("agent: model=%q 非法（必须匹配 ^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$，首字符须为字母或数字）", s)
 	}
 	return nil
 }

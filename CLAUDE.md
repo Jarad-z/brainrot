@@ -73,7 +73,10 @@ WebSocket gotcha: never pass `r.Context()` into WS pump goroutines — it's canc
 
 - **Before every commit (mandatory):**
   1. Run **code-reviewer** agent on the changes just written and address CRITICAL/HIGH findings.
-  2. Run the full test suite: `go test -short ./...` (and `go test -tags=integration ./...` if Docker is up and integration-touching code changed). All tests must pass.
+  2. Run the test suite. `go test -short ./...` only compiles and exercises a handful of pure functions — it covers **zero** `internal/service` / `internal/handler` business logic (24 of 29 service test files and 17 of 18 handler test files are `//go:build integration`). A green `-short` bar is therefore **not** sufficient evidence that any endpoint or flow works. Concretely:
+     - **Any** diff touching `internal/service/*` or `internal/handler/*` behavior: `go test -short ./...` **and** `go test -tags=integration ./...` are both **required** before commit (Docker Postgres on `:5433`; testcontainers spins up its own ephemeral DB). Do not treat the integration run as optional for these diffs.
+     - Pure-function / non-service-handler diffs (e.g. `pkg/protocol`, formatters, docs): `go test -short ./...` is the gate; run `-tags=integration` too if Docker is up.
+     - All tests must pass.
   3. Only then `git commit`. Do not commit on red or skip the review step.
 - Commit format: `<type>: <description>` (feat, fix, refactor, docs, test, chore, perf, ci). No Claude attribution footer (disabled globally).
 - Migration files: numbered pairs `NNNNNN_name.up.sql` / `.down.sql` under `migrations/`. When you add one, call it out in the commit message — anyone pulling the branch must run `./scripts/migrate.sh up` before starting the server.

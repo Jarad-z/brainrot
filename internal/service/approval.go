@@ -45,13 +45,21 @@ func (a *Approval) ListByCard(ctx context.Context, cardID uuid.UUID) ([]dbgen.Ap
 // re-render the approval card from history), sets the run to
 // awaiting_approval, and publishes the WS event. Agent handle is included
 // in both the message payload and the WS event so hub views don't N+1.
-func (a *Approval) Request(ctx context.Context, runIDStr string, toolName string, input map[string]any, ttl time.Duration) (dbgen.ApprovalRequest, error) {
+//
+// runtimeID is the authenticated caller (middleware.RuntimeFromCtx). The run is
+// looked up scoped to that runtime so a runtime cannot create approval requests
+// on a run it does not own; on mismatch we return ErrRunNotForRuntime before any
+// row is written.
+func (a *Approval) Request(ctx context.Context, runtimeID uuid.UUID, runIDStr string, toolName string, input map[string]any, ttl time.Duration) (dbgen.ApprovalRequest, error) {
 	runID, err := uuid.Parse(runIDStr)
 	if err != nil {
 		return dbgen.ApprovalRequest{}, err
 	}
-	run, err := a.q.GetRun(ctx, runID)
+	run, err := a.q.GetRunForRuntime(ctx, dbgen.GetRunForRuntimeParams{ID: runID, RuntimeID: runtimeID})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dbgen.ApprovalRequest{}, ErrRunNotForRuntime
+		}
 		return dbgen.ApprovalRequest{}, err
 	}
 	ag, err := a.q.GetAgent(ctx, run.AgentID)
@@ -220,7 +228,10 @@ func (a *Approval) TimeoutExpired(ctx context.Context) ([]dbgen.TimeoutExpiredAp
 		return nil, err
 	}
 	for _, r := range rows {
-		_ = a.q.FinishRun(ctx, dbgen.FinishRunParams{
+		// FinishRun is now conditional (CB-3): it no-ops if the run already
+		// reached a terminal status, so a timeout cannot clobber a done/canceled
+		// run. Best-effort sweep — rows-affected is not actioned here.
+		_, _ = a.q.FinishRun(ctx, dbgen.FinishRunParams{
 			ID: r.RunID, Status: "failed",
 			Error: pgtype.Text{String: "approval_timeout", Valid: true},
 		})

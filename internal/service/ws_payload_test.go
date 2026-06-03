@@ -60,7 +60,7 @@ func TestRun_AppendAgentMessage_WSPayloadDecoded(t *testing.T) {
 	defer close(stop)
 	ch := bus.Subscribe(stop)
 
-	_, err = f.run.AppendAgentMessage(ctx, runs[0].RunID, 1,
+	_, err = f.run.AppendAgentMessage(ctx, f.rtRow.ID, runs[0].RunID, 1,
 		map[string]any{"text": "hello"})
 	require.NoError(t, err)
 

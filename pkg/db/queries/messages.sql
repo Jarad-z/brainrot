@@ -59,7 +59,16 @@ UPDATE message
  WHERE id = $1;
 
 -- name: GetLastAssistantTextForRun :one
-SELECT content FROM message
- WHERE task_run_id = $1 AND role = 'agent'
+-- Returns the text of the run's last assistant_text message. Daemon agent
+-- messages are stored as {"type": ev.Type, "payload": <stringified-json>}
+-- (runner.go), so for an assistant_text row the human text lives at
+-- (content->>'payload')::jsonb->>'text'. The type filter is required: a claude
+-- turn usually ends with a `result`/`tool_result` agent row, so ordering by seq
+-- without the filter returns the trailing frame, not the assistant's last text.
+SELECT COALESCE((content->>'payload')::jsonb->>'text', '')::text AS text
+  FROM message
+ WHERE task_run_id = $1
+   AND role = 'agent'
+   AND content->>'type' = 'assistant_text'
  ORDER BY seq DESC NULLS LAST, created_at DESC
  LIMIT 1;

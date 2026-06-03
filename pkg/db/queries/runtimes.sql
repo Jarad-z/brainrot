@@ -41,8 +41,13 @@ SET online = $2,
     capacity = COALESCE(sqlc.narg('capacity')::int, capacity)
 WHERE id = $1 AND revoked = false;
 
--- name: RevokeRuntime :exec
-UPDATE agent_runtime SET revoked = true, online = false WHERE id = $1;
+-- name: RevokeRuntime :execrows
+-- Workspace-scoped revoke: the workspace_id predicate ensures a caller cannot
+-- revoke a runtime that lives in a different workspace even if they pass a valid
+-- runtime id. Returns rows affected so the service can distinguish "revoked" from
+-- "no such runtime in this workspace" (zero rows).
+UPDATE agent_runtime SET revoked = true, online = false
+WHERE id = $1 AND workspace_id = $2;
 
 -- name: MarkRuntimesStale :many
 -- Flips online=false on runtimes whose last heartbeat is older than 60s.

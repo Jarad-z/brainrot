@@ -64,7 +64,15 @@ type Querier interface {
 	DeleteWorkspaceInvitation(ctx context.Context, id uuid.UUID) error
 	DetachPluginFromAgent(ctx context.Context, arg DetachPluginFromAgentParams) error
 	EnqueueTask(ctx context.Context, arg EnqueueTaskParams) (AgentTaskQueue, error)
-	FinishRun(ctx context.Context, arg FinishRunParams) error
+	// Conditional terminal write (CB-3): only finishes a run that is NOT already
+	// terminal, closing the check-then-act race where a concurrent user cancel
+	// (Task.CancelActiveRun, its own tx) commits between Run.Complete's GetRun read
+	// and this write and would otherwise be clobbered back to 'done'/'failed'. The
+	// predicate is the correctness barrier; the in-Go guard at run.go is now only a
+	// fast-path. Reports rows affected so Run.Complete can bail (no promoteQueued /
+	// RunCompleted event / auto-callback) on a no-op completion. The COALESCE on
+	// session_id is unaffected.
+	FinishRun(ctx context.Context, arg FinishRunParams) (int64, error)
 	// Returns the (workspace, user)'s active runtime if it exists. Used by
 	// Register() to decide between "create new row" vs "replace secret on existing".
 	GetActiveRuntimeForUser(ctx context.Context, arg GetActiveRuntimeForUserParams) (AgentRuntime, error)
@@ -79,7 +87,13 @@ type Querier interface {
 	// Used by mention validation: resolve "@handle" within a workspace to an install row
 	// where COALESCE(alias_handle, source_agent.handle) = $2.
 	GetInstallByAliasInWorkspace(ctx context.Context, arg GetInstallByAliasInWorkspaceParams) (GetInstallByAliasInWorkspaceRow, error)
-	GetLastAssistantTextForRun(ctx context.Context, taskRunID *uuid.UUID) ([]byte, error)
+	// Returns the text of the run's last assistant_text message. Daemon agent
+	// messages are stored as {"type": ev.Type, "payload": <stringified-json>}
+	// (runner.go), so for an assistant_text row the human text lives at
+	// (content->>'payload')::jsonb->>'text'. The type filter is required: a claude
+	// turn usually ends with a `result`/`tool_result` agent row, so ordering by seq
+	// without the filter returns the trailing frame, not the assistant's last text.
+	GetLastAssistantTextForRun(ctx context.Context, taskRunID *uuid.UUID) (string, error)
 	GetLatestTerminalRunForCard(ctx context.Context, taskCardID uuid.UUID) (AgentTaskQueue, error)
 	GetMainCardByProject(ctx context.Context, projectID uuid.UUID) (TaskCard, error)
 	GetMemberRole(ctx context.Context, arg GetMemberRoleParams) (string, error)
@@ -105,6 +119,13 @@ type Querier interface {
 	GetPublicTemplate(ctx context.Context, id uuid.UUID) (GetPublicTemplateRow, error)
 	GetRelationship(ctx context.Context, arg GetRelationshipParams) (UserRelationship, error)
 	GetRun(ctx context.Context, id uuid.UUID) (AgentTaskQueue, error)
+	// Daemon write-path authorization: only returns the run if it was enqueued
+	// against the calling runtime. Mirrors GetPluginVersionForRuntime. Binds the
+	// URL-supplied run_id to the authenticated runtime so a runtime in workspace B
+	// (or a read-only viewer-registered runtime) cannot forge messages / mark runs
+	// done / upload artifacts / request approvals on a run it does not own. Returns
+	// ErrNoRows on mismatch, which the service maps to a 404 (no run-id oracle).
+	GetRunForRuntime(ctx context.Context, arg GetRunForRuntimeParams) (AgentTaskQueue, error)
 	GetRuntime(ctx context.Context, id uuid.UUID) (AgentRuntime, error)
 	GetRuntimeWithSecret(ctx context.Context, id uuid.UUID) (GetRuntimeWithSecretRow, error)
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (GetSessionByTokenHashRow, error)
@@ -197,7 +218,11 @@ type Querier interface {
 	// it keep working — just rotate the secret and refresh host/os/arch.
 	ReplaceRuntimeSecret(ctx context.Context, arg ReplaceRuntimeSecretParams) (AgentRuntime, error)
 	RevokeAuthToken(ctx context.Context, arg RevokeAuthTokenParams) (int64, error)
-	RevokeRuntime(ctx context.Context, id uuid.UUID) error
+	// Workspace-scoped revoke: the workspace_id predicate ensures a caller cannot
+	// revoke a runtime that lives in a different workspace even if they pass a valid
+	// runtime id. Returns rows affected so the service can distinguish "revoked" from
+	// "no such runtime in this workspace" (zero rows).
+	RevokeRuntime(ctx context.Context, arg RevokeRuntimeParams) (int64, error)
 	// Marketplace =================================================================
 	SearchMarketplacePlugins(ctx context.Context, arg SearchMarketplacePluginsParams) ([]Plugin, error)
 	SearchPublicAgents(ctx context.Context, arg SearchPublicAgentsParams) ([]SearchPublicAgentsRow, error)

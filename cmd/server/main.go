@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -74,6 +75,7 @@ func main() {
 	deps := Deps{
 		Pool:                pool,
 		Auth:                authSvc,
+		SecureCookies:       secureCookiesFromEnv(),
 		Workspace:           wsSvc,
 		Runtime:             rtSvc,
 		Agent:               agSvc,
@@ -111,4 +113,25 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
+}
+
+// secureCookiesFromEnv decides whether the session cookie carries the Secure
+// attribute (SEC-3). It defaults to true — secure-by-default — so any real
+// (non-loopback) deployment refuses to send the session token over a plaintext
+// or downgraded connection. The server terminates no TLS itself and MUST sit
+// behind HTTPS in production (reverse proxy); see docs/ARCHITECTURE.md.
+//
+// Local plaintext-HTTP dev (the desktop/dev-proxy stack on localhost) must opt
+// out with SESSION_COOKIE_SECURE=false, otherwise browsers drop the Secure
+// cookie over http:// and every authed request 401s.
+func secureCookiesFromEnv() bool {
+	v := os.Getenv("SESSION_COOKIE_SECURE")
+	if v == "" {
+		return true
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		log.Fatalf("SESSION_COOKIE_SECURE: invalid bool %q: %v", v, err)
+	}
+	return b
 }

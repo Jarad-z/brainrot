@@ -239,12 +239,11 @@ func (s *Task) FireManualCallback(ctx context.Context, caller, taskID uuid.UUID)
 	lastText := ""
 	if run.Status == "done" {
 		rid := run.ID
-		if raw, err := s.q.GetLastAssistantTextForRun(ctx, &rid); err == nil {
-			var c struct {
-				Text string `json:"text"`
-			}
-			_ = json.Unmarshal(raw, &c)
-			lastText = c.Text
+		// GetLastAssistantTextForRun already extracts the nested text from the
+		// two-level daemon wire shape and filters to the last assistant_text row
+		// (mirror of triggerCrossCardCallback). ErrNoRows → no text, leave empty.
+		if txt, err := s.q.GetLastAssistantTextForRun(ctx, &rid); err == nil {
+			lastText = txt
 		}
 	}
 	errText := ""
@@ -255,32 +254,27 @@ func (s *Task) FireManualCallback(ctx context.Context, caller, taskID uuid.UUID)
 		Status:      run.Status,
 		ChildCardID: card.ID,
 		RunID:       run.ID,
-		Depth:       1,
-		ChildTitle:  card.Title,
-		LastText:    lastText,
-		ErrText:     errText,
+		// CB-4: Depth is hardcoded to 1 here (the manual path bypasses the auto
+		// trigger's depth param). Nothing reads callback_depth back to re-seed a
+		// subsequent call, so the maxCallbackDepth guard in callback.go is dead
+		// loop protection — see its doc comment.
+		Depth:      1,
+		ChildTitle: card.Title,
+		LastText:   lastText,
+		ErrText:    errText,
 	})
 	cb, _ := json.Marshal(content)
 	sysMsg, err := s.q.InsertSystemMessage(ctx, dbgen.InsertSystemMessageParams{TaskCardID: main.ID, Content: cb})
 	if err != nil {
 		return err
 	}
-	// Wake Jeff (best-effort; mirror triggerCrossCardCallback). Unbound → skip.
-	// A wake failure must never fail the manual callback (the message already
-	// posted). ON CONFLICT DO NOTHING handles "Jeff already has an active run".
-	if jeff, jErr := s.q.GetAgent(ctx, *main.ManagerAgentID); jErr == nil && jeff.RuntimeID != nil {
-		snap, _ := marshalAgentSnapshot(jeff)
-		triggerID := sysMsg.ID
-		_, _ = s.q.EnqueueTask(ctx, dbgen.EnqueueTaskParams{
-			WorkspaceID:      p.WorkspaceID,
-			TaskCardID:       main.ID,
-			AgentID:          *main.ManagerAgentID,
-			RuntimeID:        *jeff.RuntimeID,
-			TriggerMessageID: &triggerID,
-			AgentSnapshot:    snap,
-			SessionID:        resumeSession(ctx, s.q, main.ID, *main.ManagerAgentID),
-		})
-	}
+	// IMP-1: wake Jeff via the single shared helper (mirror triggerCrossCardCallback).
+	// Best-effort: a wake failure must never fail the manual callback (the message
+	// already posted). The only per-site difference is workspaceID (p.WorkspaceID
+	// here vs run.WorkspaceID on the auto path). Dedupe/unbound/logging all live in
+	// the helper now, so this path also gets the IMP-4 observability it previously
+	// lacked.
+	wakeManagerAgent(ctx, s.q, p.WorkspaceID, main, sysMsg.ID, run.ID)
 	if s.bus != nil {
 		s.bus.Publish(events.Event{
 			Type: events.TaskCallback, Scope: "task", ID: main.ID,
