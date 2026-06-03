@@ -17,6 +17,21 @@ This document is a 1-page reading guide. The authoritative description is in:
 - `pkg/protocol`: shared DTOs for daemon-server
 - `pkg/db`: sqlc-generated PostgreSQL access
 
+## Deployment & security
+
+- **TLS is terminated in front of the server.** `cmd/server` listens with
+  plaintext `ListenAndServe` on `:8080` and terminates no TLS itself. In any
+  non-loopback deployment it **MUST** sit behind an HTTPS-terminating reverse
+  proxy. The session cookie is a directly replayable bearer credential
+  (`HttpOnly`, `SameSite=Lax`, 30-day TTL); over plaintext it is sniffable on
+  any shared segment.
+- **Session cookie `Secure` is config-driven and secure-by-default** (SEC-3).
+  The `Secure` attribute defaults to `true`; set `SESSION_COOKIE_SECURE=false`
+  **only** for local plaintext-HTTP dev (the desktop / dev-proxy stack on
+  `localhost`), otherwise browsers drop the `Secure` cookie over `http://` and
+  every authed request 401s. Never run a real deployment with
+  `SESSION_COOKIE_SECURE=false`.
+
 ## Read order
 
 1. The spec sections 1-3 (architecture + schema)

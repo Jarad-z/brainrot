@@ -37,6 +37,8 @@ type Deps struct {
 	DaemonHub           *daemonws.Hub
 	OnCancelRun         func(runtimeID, runID uuid.UUID)
 	OnWakeup            func(runtimeID uuid.UUID)
+	// SecureCookies drives the Secure attribute on the session cookie (SEC-3).
+	SecureCookies bool
 }
 
 func corsWrap(next http.Handler) http.Handler {
@@ -57,7 +59,7 @@ func newRouter(d Deps) *chi.Mux {
 	r := chi.NewRouter()
 	r.Use(chimw.Recoverer, chimw.RequestID, chimw.Logger)
 
-	ah := &handler.AuthHandler{Svc: d.Auth}
+	ah := &handler.AuthHandler{Svc: d.Auth, SecureCookies: d.SecureCookies}
 	wh := &handler.WorkspaceHandler{Svc: d.Workspace, RuntimeSvc: d.Runtime}
 	dh := &handler.DaemonHandler{Svc: d.Runtime, Run: d.Run, Artifact: d.Artifact, Approval: d.Approval}
 	aph := &handler.ApprovalHandler{Svc: d.Approval}
