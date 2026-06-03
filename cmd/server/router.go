@@ -201,7 +201,7 @@ func newRouter(d Deps) *chi.Mux {
 		})
 	})
 
-	bwsh := &handler.BrowserWSHandler{Hub: d.BrowserHub}
+	bwsh := &handler.BrowserWSHandler{Hub: d.BrowserHub, AllowedOrigins: handler.BrowserWSOrigins()}
 	r.Route("/ws", func(r chi.Router) {
 		r.Use(middleware.RequireSession(d.Auth))
 		r.Get("/", bwsh.Serve)

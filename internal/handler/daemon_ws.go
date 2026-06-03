@@ -8,9 +8,21 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 	"github.com/zhangtema/brainrot/internal/daemonws"
 	"github.com/zhangtema/brainrot/internal/service"
 )
+
+// daemonUpgrader is the daemon WS hub's own upgrader, separate from the browser
+// hub's Origin-checked one. It may keep a permissive CheckOrigin because the
+// daemon handshake authenticates via X-Runtime-Id/X-Runtime-Secret headers, not
+// the session cookie — so it is not exposed to Cross-Site WebSocket Hijacking
+// (a cross-site script cannot set those headers, nor are they ambient
+// credentials a browser would attach). Keeping it distinct from the browser
+// upgrader stops the two trust models from sharing one permissive var.
+var daemonUpgrader = websocket.Upgrader{
+	CheckOrigin: func(r *http.Request) bool { return true },
+}
 
 type DaemonWSHandler struct {
 	Hub *daemonws.Hub
@@ -31,7 +43,7 @@ func (h *DaemonWSHandler) Serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid runtime credentials", http.StatusUnauthorized)
 		return
 	}
-	conn, err := upgrader.Upgrade(w, r, nil)
+	conn, err := daemonUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("daemon ws: upgrade error runtime=%s: %v", id, err)
 		return
