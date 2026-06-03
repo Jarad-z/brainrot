@@ -64,6 +64,14 @@ type Querier interface {
 	DeleteWorkspaceInvitation(ctx context.Context, id uuid.UUID) error
 	DetachPluginFromAgent(ctx context.Context, arg DetachPluginFromAgentParams) error
 	EnqueueTask(ctx context.Context, arg EnqueueTaskParams) (AgentTaskQueue, error)
+	// Conditional terminal write (CB-3): only finishes a run that is NOT already
+	// terminal, closing the check-then-act race where a concurrent user cancel
+	// (Task.CancelActiveRun, its own tx) commits between Run.Complete's GetRun read
+	// and this write and would otherwise be clobbered back to 'done'/'failed'. The
+	// predicate is the correctness barrier; the in-Go guard at run.go is now only a
+	// fast-path. Reports rows affected so Run.Complete can bail (no promoteQueued /
+	// RunCompleted event / auto-callback) on a no-op completion. The COALESCE on
+	// session_id is unaffected.
 	FinishRun(ctx context.Context, arg FinishRunParams) (int64, error)
 	// Returns the (workspace, user)'s active runtime if it exists. Used by
 	// Register() to decide between "create new row" vs "replace secret on existing".
@@ -210,7 +218,11 @@ type Querier interface {
 	// it keep working — just rotate the secret and refresh host/os/arch.
 	ReplaceRuntimeSecret(ctx context.Context, arg ReplaceRuntimeSecretParams) (AgentRuntime, error)
 	RevokeAuthToken(ctx context.Context, arg RevokeAuthTokenParams) (int64, error)
-	RevokeRuntime(ctx context.Context, id uuid.UUID) error
+	// Workspace-scoped revoke: the workspace_id predicate ensures a caller cannot
+	// revoke a runtime that lives in a different workspace even if they pass a valid
+	// runtime id. Returns rows affected so the service can distinguish "revoked" from
+	// "no such runtime in this workspace" (zero rows).
+	RevokeRuntime(ctx context.Context, arg RevokeRuntimeParams) (int64, error)
 	// Marketplace =================================================================
 	SearchMarketplacePlugins(ctx context.Context, arg SearchMarketplacePluginsParams) ([]Plugin, error)
 	SearchPublicAgents(ctx context.Context, arg SearchPublicAgentsParams) ([]SearchPublicAgentsRow, error)

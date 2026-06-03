@@ -216,9 +216,30 @@ func (s *Runtime) Heartbeat(ctx context.Context, runtimeID uuid.UUID, online boo
 	})
 }
 
-// Revoke marks a runtime as revoked. The handler must verify caller is workspace owner.
+// Revoke marks a runtime as revoked. Authz is co-located here, not punted to a
+// (currently non-existent) handler: the caller must be the workspace owner, and
+// the UPDATE is scoped to wsID so a runtime in a different workspace cannot be
+// revoked even with a valid runtime id. When s.ws is nil (tests that skip RBAC)
+// the role check is bypassed, mirroring IssueInstallToken.
 func (s *Runtime) Revoke(ctx context.Context, runtimeID, caller, wsID uuid.UUID) error {
-	return s.q.RevokeRuntime(ctx, runtimeID)
+	if s.ws != nil {
+		if err := s.ws.requireRole(ctx, wsID, caller, RoleOwner); err != nil {
+			return err
+		}
+	}
+	n, err := s.q.RevokeRuntime(ctx, dbgen.RevokeRuntimeParams{
+		ID:          runtimeID,
+		WorkspaceID: wsID,
+	})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		// No row matched (id, wsID) — unknown runtime or one belonging to a
+		// different workspace. Report as unknown rather than silently no-op.
+		return ErrRuntimeUnknown
+	}
+	return nil
 }
 
 func (s *Runtime) ListByWorkspace(ctx context.Context, wsID uuid.UUID) ([]dbgen.AgentRuntime, error) {
