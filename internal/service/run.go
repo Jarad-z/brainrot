@@ -95,10 +95,14 @@ func (s *Run) Complete(ctx context.Context, runtimeID, runID uuid.UUID, status, 
 		}
 		return err
 	}
-	// Guard: never overwrite a terminal status. This can happen when the
-	// user cancels a run (setting DB status to "canceled") while the daemon
-	// is still executing; the daemon's subsequent Complete call would
-	// otherwise flip the status back to "done".
+	// Fast-path guard: never overwrite a terminal status. This can happen when
+	// the user cancels a run (setting DB status to "canceled") while the daemon
+	// is still executing; the daemon's subsequent Complete call would otherwise
+	// flip the status back to "done". This in-Go check is only an optimization —
+	// it reads run.Status from the GetRun above, which can be stale if a cancel
+	// commits between that read and FinishRun below. The real correctness barrier
+	// is FinishRun's conditional WHERE clause (CB-3); we bail on zero rows
+	// affected so no side effect fires on a no-op completion.
 	if run.Status == "canceled" || run.Status == "done" || run.Status == "failed" {
 		return nil
 	}
@@ -112,10 +116,18 @@ func (s *Run) Complete(ctx context.Context, runtimeID, runID uuid.UUID, status, 
 	// filename and trusting it caused the "No conversation found" resume bug.
 	// FinishRun's COALESCE leaves the existing column untouched on NULL.
 	_ = sessionID
-	if err := s.q.FinishRun(ctx, dbgen.FinishRunParams{
+	affected, err := s.q.FinishRun(ctx, dbgen.FinishRunParams{
 		ID: runID, Status: status, Error: errText, SessionID: pgtype.Text{},
-	}); err != nil {
+	})
+	if err != nil {
 		return err
+	}
+	// CB-3: the row was already terminal (e.g. a concurrent user cancel committed
+	// after our GetRun read). The conditional UPDATE no-opped, so this completion
+	// must not fire promoteQueued, the RunCompleted event, or the auto-callback —
+	// the cancel stands.
+	if affected == 0 {
+		return nil
 	}
 	if s.bus != nil {
 		s.bus.Publish(events.Event{

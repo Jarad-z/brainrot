@@ -228,7 +228,10 @@ func (a *Approval) TimeoutExpired(ctx context.Context) ([]dbgen.TimeoutExpiredAp
 		return nil, err
 	}
 	for _, r := range rows {
-		_ = a.q.FinishRun(ctx, dbgen.FinishRunParams{
+		// FinishRun is now conditional (CB-3): it no-ops if the run already
+		// reached a terminal status, so a timeout cannot clobber a done/canceled
+		// run. Best-effort sweep — rows-affected is not actioned here.
+		_, _ = a.q.FinishRun(ctx, dbgen.FinishRunParams{
 			ID: r.RunID, Status: "failed",
 			Error: pgtype.Text{String: "approval_timeout", Valid: true},
 		})

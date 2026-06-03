@@ -153,10 +153,11 @@ func (q *Queries) EnqueueTask(ctx context.Context, arg EnqueueTaskParams) (Agent
 	return i, err
 }
 
-const finishRun = `-- name: FinishRun :exec
+const finishRun = `-- name: FinishRun :execrows
 UPDATE agent_task_queue
    SET status = $2, error = $3, finished_at = now(), session_id = COALESCE($4::text, session_id)
  WHERE id = $1
+   AND status NOT IN ('done','failed','canceled')
 `
 
 type FinishRunParams struct {
@@ -166,14 +167,25 @@ type FinishRunParams struct {
 	SessionID pgtype.Text `json:"session_id"`
 }
 
-func (q *Queries) FinishRun(ctx context.Context, arg FinishRunParams) error {
-	_, err := q.db.Exec(ctx, finishRun,
+// Conditional terminal write (CB-3): only finishes a run that is NOT already
+// terminal, closing the check-then-act race where a concurrent user cancel
+// (Task.CancelActiveRun, its own tx) commits between Run.Complete's GetRun read
+// and this write and would otherwise be clobbered back to 'done'/'failed'. The
+// predicate is the correctness barrier; the in-Go guard at run.go is now only a
+// fast-path. Reports rows affected so Run.Complete can bail (no promoteQueued /
+// RunCompleted event / auto-callback) on a no-op completion. The COALESCE on
+// session_id is unaffected.
+func (q *Queries) FinishRun(ctx context.Context, arg FinishRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishRun,
 		arg.ID,
 		arg.Status,
 		arg.Error,
 		arg.SessionID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getLatestTerminalRunForCard = `-- name: GetLatestTerminalRunForCard :one

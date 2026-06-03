@@ -64,7 +64,7 @@ type Querier interface {
 	DeleteWorkspaceInvitation(ctx context.Context, id uuid.UUID) error
 	DetachPluginFromAgent(ctx context.Context, arg DetachPluginFromAgentParams) error
 	EnqueueTask(ctx context.Context, arg EnqueueTaskParams) (AgentTaskQueue, error)
-	FinishRun(ctx context.Context, arg FinishRunParams) error
+	FinishRun(ctx context.Context, arg FinishRunParams) (int64, error)
 	// Returns the (workspace, user)'s active runtime if it exists. Used by
 	// Register() to decide between "create new row" vs "replace secret on existing".
 	GetActiveRuntimeForUser(ctx context.Context, arg GetActiveRuntimeForUserParams) (AgentRuntime, error)
