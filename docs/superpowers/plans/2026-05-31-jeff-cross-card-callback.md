@@ -254,7 +254,7 @@ Current `Project.Create` (project.go:21-28) is a single `CreateProject` call. Re
 
 **Important constraints from exploration:**
 - `Agent` requires `WorkspaceID`, `Handle` (unique per workspace), `Name`, `Instructions` (≤32KB), and JSON columns must be valid JSON (`[]byte("{}")` / `[]byte("[]")`), `RuntimeID *uuid.UUID` may be nil.
-- A built-in Jeff has `RuntimeID = nil` (unbound until a daemon claims it; agents are nullable-runtime since migration 000015).
+- A built-in Jeff's `RuntimeID` is nullable (agents are nullable-runtime since migration 000015). SHIPPED: `Project.Create` binds Jeff to the creator's active runtime when one exists (`GetActiveRuntimeForUser`), so the cross-card callback can wake it; it stays `nil` (unbound, message-only callbacks) when the creator has no active runtime at create time.
 - Handle uniqueness is per workspace `(workspace_id, handle)`. Multiple projects in one workspace each create a Jeff → handle collision. So the Jeff handle must be **unique per project**, e.g. `jeff-<short-project-suffix>`. Use the project id's first 8 hex chars: `"jeff-" + projID.String()[:8]`.
 
 - [ ] **Step 1: Confirm the Project service struct (already has a pool)**
@@ -340,16 +340,22 @@ func (s *Project) Create(ctx context.Context, caller, wsID uuid.UUID, name, desc
 		return dbgen.Project{}, err
 	}
 
-	// Built-in per-project Jeff (unbound runtime; handle unique per workspace).
+	// Built-in per-project Jeff. SHIPPED: bound to the creator's active runtime
+	// when one exists (so the cross-card callback can actually wake Jeff); stays
+	// unbound — RuntimeID=nil — when the creator has no active runtime, in which
+	// case callbacks degrade to message-only. See the runtime lookup
+	// (GetActiveRuntimeForUser) just above this CreateAgent call in project.go.
+	// SHIPPED (WIP model-pin): Model is pinned to the full CLI model id
+	// "claude-opus-4-7" (matching API.md / seed_qa.sql convention), not left NULL.
 	jeff, err := qtx.CreateAgent(ctx, dbgen.CreateAgentParams{
 		WorkspaceID:  wsID,
-		RuntimeID:    nil,
+		RuntimeID:    jeffRuntimeID, // creator's active runtime, or nil → unbound
 		Handle:       "jeff-" + proj.ID.String()[:8],
 		Name:         "Jeff",
 		AvatarUrl:    pgtype.Text{},
 		Description:  "Built-in project manager (coordinates cross-card work).",
 		Instructions: assets.JeffInstructions(),
-		Model:        pgtype.Text{},
+		Model:        pgtype.Text{String: "claude-opus-4-7", Valid: true},
 		CustomEnv:    []byte("{}"),
 		CustomArgs:   []byte("[]"),
 		McpConfig:    []byte("{}"),
@@ -911,10 +917,13 @@ func (s *Run) triggerCrossCardCallback(ctx context.Context, run dbgen.AgentTaskQ
 			},
 		})
 	}
-	// NOTE: waking Jeff (enqueue a run on main.ManagerAgentID) is a follow-up
-	// once the manager agent has a runtime bound. For this milestone the system
-	// message + task.callback event surface the callback; enqueue wiring is
-	// tracked in the spec §7.2 decision point.
+	// SHIPPED: waking Jeff (enqueue a run on main.ManagerAgentID) is now wired —
+	// see `wakeManagerAgent` in callback.go, called here after the system message
+	// is inserted. Project.Create binds the per-project Jeff to the creator's
+	// active runtime when one exists (run-scoped wake); when Jeff is unbound the
+	// path degrades to "append message only, no wake" (no error). The original
+	// plan deferred this enqueue wiring (spec §7.2 decision point); it landed in
+	// the same milestone, so the enqueue call replaces this deferral note.
 }
 ```
 
@@ -1614,6 +1623,7 @@ git add -A && git commit -m "fix: address code-review findings on cross-card cal
 
 ## Self-Review notes (for the implementer)
 
-- **Spec coverage:** §7.1 (schema) → Tasks 1-2; §7.1.1 (auto-create main+Jeff) → Tasks 3-5; §7.2 (server callback, not @; main-card skip) → Tasks 6-8; §7.3 (structured payload) → Task 6; §7.4 (manual+auto, depth ceiling, exactly-once) → Tasks 8-9; §7.5 (Jeff prompt) → Task 5; §7.6 (frontend) → Tasks 12-14. The "wake Jeff by enqueue" sub-decision (§7.2) is intentionally deferred (Task 8 Step 4 note) until the built-in Jeff has a bound runtime — the callback message + event ship now; enqueue is a clean follow-up.
-- **Known follow-ups not in this milestone:** waking Jeff's run requires the per-project Jeff to have a runtime (it's created unbound); `frontend2` per-card auto_callback toggle UI (the switch) — the field + PATCH ship here, the toggle control is a small follow-up once a settings surface exists. The independent `author_id` CLI bug (BACKEND_GAPS #37) is out of scope.
+- **Spec coverage:** §7.1 (schema) → Tasks 1-2; §7.1.1 (auto-create main+Jeff) → Tasks 3-5; §7.2 (server callback, not @; main-card skip) → Tasks 6-8; §7.3 (structured payload) → Task 6; §7.4 (manual+auto, depth ceiling, exactly-once) → Tasks 8-9; §7.5 (Jeff prompt) → Task 5; §7.6 (frontend) → Tasks 12-14. The "wake Jeff by enqueue" sub-decision (§7.2) **shipped in this milestone** (not deferred): `wakeManagerAgent` (callback.go) enqueues a run on the main card's manager agent, and `Project.Create` binds Jeff to the creator's active runtime so the wake has a runtime to target. When Jeff is unbound the path degrades to message-only.
+- **WIP model-pin (shipped, integration-asserted):** `Project.Create` pins the auto-provisioned per-project Jeff agent's `Model` to the full CLI id `claude-opus-4-7` (project.go), asserted by `project_callback_test.go` (`//go:build integration`). This is exercised by `go test -tags=integration` only — `go test -short ./...` does not cover it (see the WIP-1 verification note).
+- **Known follow-ups not in this milestone:** `frontend2` per-card auto_callback toggle UI (the switch) — the field + PATCH ship here, the toggle control is a small follow-up once a settings surface exists; re-waking Jeff when a concurrent callback was deduped (ON CONFLICT) while Jeff was mid-run is a deferred liveness follow-up (must not teach `promoteQueued` about system messages, per spec §10.2). The independent `author_id` CLI bug (BACKEND_GAPS #37) is out of scope.
 - **Type consistency:** sqlc-generated names (`CreateMainCardParams`, `SetMainCardManagerParams`, `SetTaskAutoCallbackParams`, `GetLatestTerminalRunForCard`) must be confirmed against generated output after each `sqlc generate` — adjust call sites if sqlc pluralizes/cases differently. `latestRunOutcome` shape is identical in store (Task 13) and component (Task 14).
