@@ -60,7 +60,10 @@ func (s *Project) Create(ctx context.Context, caller, wsID uuid.UUID, name, desc
 		AvatarUrl:    pgtype.Text{},
 		Description:  "Built-in project manager (coordinates cross-card work).",
 		Instructions: assets.JeffInstructions(),
-		Model:        pgtype.Text{},
+		// Jeff is the everyone-gets-one default agent; pin it to Opus 4.7 (the
+		// full CLI model id, matching the convention in API.md / seed_qa.sql).
+		// The daemon passes this verbatim as `claude --model claude-opus-4-7`.
+		Model:        pgtype.Text{String: "claude-opus-4-7", Valid: true},
 		CustomEnv:    []byte("{}"),
 		CustomArgs:   []byte("[]"),
 		McpConfig:    []byte("{}"),

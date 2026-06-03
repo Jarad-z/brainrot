@@ -38,4 +38,7 @@ func TestProjectCreate_ProvisionsMainCardAndJeff(t *testing.T) {
 	require.Equal(t, w.ID, jeff.WorkspaceID)
 	require.Contains(t, jeff.Handle, "jeff")
 	require.NotEmpty(t, jeff.Instructions)
+	// Jeff is the everyone-gets-one default; it must be pinned to Opus 4.7.
+	require.True(t, jeff.Model.Valid, "Jeff must have an explicit model")
+	require.Equal(t, "claude-opus-4-7", jeff.Model.String)
 }
