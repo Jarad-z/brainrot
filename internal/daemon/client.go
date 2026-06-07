@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -205,7 +208,17 @@ func (c *Client) UploadArtifact(ctx context.Context, runID uuid.UUID, path strin
 	defer f.Close()
 	body := &bytes.Buffer{}
 	mw := multipart.NewWriter(body)
-	part, err := mw.CreateFormFile("file", filepath.Base(path))
+	// multipart.CreateFormFile hardcodes the part Content-Type to
+	// application/octet-stream, which the server stores verbatim as the artifact's
+	// mime_type — so every agent output (mp4, png, …) lands as octet-stream and the
+	// frontend can't classify it as media for preview. Build the part by hand with
+	// a Content-Type detected from the file extension instead.
+	filename := filepath.Base(path)
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition",
+		fmt.Sprintf(`form-data; name="file"; filename=%q`, escapeQuotes(filename)))
+	h.Set("Content-Type", detectMIME(filename))
+	part, err := mw.CreatePart(h)
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -233,6 +246,43 @@ func (c *Client) UploadArtifact(ctx context.Context, runID uuid.UUID, path strin
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	return out.ArtifactID, nil
+}
+
+// mediaMIME pins the Content-Type for the media extensions the frontend previews
+// inline, so classification + <video>/<img> playback never depends on the host's
+// MIME registry (mime.TypeByExtension returns "" for .mp4 / .webp on a bare
+// Windows box, which is exactly the daemon environment here).
+var mediaMIME = map[string]string{
+	".png":  "image/png",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".webp": "image/webp",
+	".gif":  "image/gif",
+	".avif": "image/avif",
+	".mp4":  "video/mp4",
+	".webm": "video/webm",
+	".mov":  "video/quicktime",
+	".m4v":  "video/x-m4v",
+}
+
+// detectMIME picks a Content-Type for an uploaded artifact from its extension.
+// Pinned media types win first (deterministic across hosts), then the system
+// registry, then octet-stream as the last resort.
+func detectMIME(filename string) string {
+	ext := strings.ToLower(filepath.Ext(filename))
+	if m, ok := mediaMIME[ext]; ok {
+		return m
+	}
+	if m := mime.TypeByExtension(ext); m != "" {
+		return m
+	}
+	return "application/octet-stream"
+}
+
+// escapeQuotes matches mime/multipart's internal quoting for the filename in the
+// Content-Disposition header (CreatePart, unlike CreateFormFile, doesn't do it).
+func escapeQuotes(s string) string {
+	return strings.NewReplacer("\\", "\\\\", `"`, "\\\"").Replace(s)
 }
 
 func (c *Client) ReportApproval(ctx context.Context, runID uuid.UUID, req protocol.ApprovalReq) (uuid.UUID, error) {
