@@ -3,10 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -55,6 +52,27 @@ func (h *ArtifactHandler) PatchExcluded(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// Download streams an artifact's bytes to a logged-in workspace member (any
+// role). Auth + membership check live in service.Artifact.GetWithBlob. Served
+// via serveBlob (http.ServeContent) so the browser gets Range / conditional
+// requests for inline image/PDF preview (gap-31). This is the user-facing
+// counterpart to DaemonDownload, mounted at GET /api/v1/artifacts/{id}/blob.
+func (h *ArtifactHandler) Download(w http.ResponseWriter, r *http.Request) {
+	aid, err := uuid.Parse(chi.URLParam(r, "artifact_id"))
+	if err != nil {
+		http.Error(w, "bad artifact_id", http.StatusBadRequest)
+		return
+	}
+	caller := middleware.MustUserID(r.Context())
+	row, rc, err := h.Svc.GetWithBlob(r.Context(), caller, aid)
+	if err != nil {
+		writeBlobError(w, err)
+		return
+	}
+	defer rc.Close()
+	serveBlob(w, r, row.MimeType, row.Sha256, row.Filename, rc)
+}
+
 // DaemonDownload streams an artifact's bytes to a daemon. Authenticated by
 // RequireRuntime middleware (header X-Runtime-Id + Bearer). Workspace
 // containment is enforced in service.Artifact.GetForDaemon.
@@ -75,13 +93,5 @@ func (h *ArtifactHandler) DaemonDownload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer rc.Close()
-	mime := row.MimeType
-	if mime == "" {
-		mime = "application/octet-stream"
-	}
-	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Content-Length", strconv.FormatInt(row.SizeBytes, 10))
-	w.Header().Set("ETag", fmt.Sprintf("%q", row.Sha256))
-	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", row.Filename))
-	_, _ = io.Copy(w, rc)
+	serveBlob(w, r, row.MimeType, row.Sha256, row.Filename, rc)
 }

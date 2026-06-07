@@ -45,12 +45,12 @@ func (l *LocalFS) pathFor(key string) string {
 	return filepath.Join(l.root, key[:2], key)
 }
 
-func (l *LocalFS) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+func (l *LocalFS) Get(ctx context.Context, key string) (io.ReadSeekCloser, error) {
 	f, err := os.Open(l.pathFor(key))
 	if err != nil {
 		return nil, fmt.Errorf("blob.Get: %w", err)
 	}
-	return f, nil
+	return f, nil // *os.File implements io.ReadSeekCloser
 }
 
 func (l *LocalFS) Delete(ctx context.Context, key string) error {

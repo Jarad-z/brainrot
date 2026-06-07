@@ -72,7 +72,7 @@ func (a *Asset) Upload(ctx context.Context, caller, projectID uuid.UUID, filenam
 	return row, nil
 }
 
-func (a *Asset) Get(ctx context.Context, caller, assetID uuid.UUID) (dbgen.Asset, io.ReadCloser, error) {
+func (a *Asset) Get(ctx context.Context, caller, assetID uuid.UUID) (dbgen.Asset, io.ReadSeekCloser, error) {
 	row, err := a.q.GetAsset(ctx, assetID)
 	if err != nil {
 		return dbgen.Asset{}, nil, err
@@ -155,7 +155,7 @@ func (a *Asset) ListByProjectForDaemon(ctx context.Context, runtimeWorkspaceID, 
 // but enforces that the asset's project lives in the runtime's workspace.
 // The handler is expected to have already verified runtime credentials via
 // RequireRuntime middleware and to pass in the runtime's workspace_id.
-func (a *Asset) GetForDaemon(ctx context.Context, runtimeWorkspaceID, assetID uuid.UUID) (dbgen.Asset, io.ReadCloser, error) {
+func (a *Asset) GetForDaemon(ctx context.Context, runtimeWorkspaceID, assetID uuid.UUID) (dbgen.Asset, io.ReadSeekCloser, error) {
 	row, err := a.q.GetAsset(ctx, assetID)
 	if err != nil {
 		return dbgen.Asset{}, nil, err

@@ -1,13 +1,16 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
+	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	pgx "github.com/jackc/pgx/v5"
 	"github.com/zhangtema/brainrot/internal/handler/middleware"
 	"github.com/zhangtema/brainrot/internal/service"
 )
@@ -84,12 +87,11 @@ func (h *AssetHandler) Download(w http.ResponseWriter, r *http.Request) {
 	caller := middleware.MustUserID(r.Context())
 	row, rc, err := h.Svc.Get(r.Context(), caller, aid)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusForbidden)
+		writeBlobError(w, err)
 		return
 	}
 	defer rc.Close()
-	writeAssetHeaders(w, row.MimeType, row.SizeBytes, row.Sha256, row.Filename)
-	_, _ = io.Copy(w, rc)
+	serveBlob(w, r, row.MimeType, row.Sha256, row.Filename, rc)
 }
 
 // DaemonDownload is the daemon-scoped counterpart to Download. Authenticated
@@ -112,22 +114,39 @@ func (h *AssetHandler) DaemonDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rc.Close()
-	writeAssetHeaders(w, row.MimeType, row.SizeBytes, row.Sha256, row.Filename)
-	_, _ = io.Copy(w, rc)
+	serveBlob(w, r, row.MimeType, row.Sha256, row.Filename, rc)
 }
 
-// writeAssetHeaders sets Content-Type, Content-Length, ETag (sha256 quoted
-// per RFC 7232), and Content-Disposition: inline. "inline" lets the desktop
-// shell / browser try to render the file directly when it knows how (PDF,
-// image, text); otherwise the user agent falls back to downloading.
-func writeAssetHeaders(w http.ResponseWriter, mime string, size int64, sha256, filename string) {
+// serveBlob streams a blob with Range / conditional-request support via
+// http.ServeContent. ServeContent would sniff the Content-Type when empty, so
+// we set it explicitly from the row's mime_type (no sniffing). It also sets
+// Accept-Ranges, Content-Range, and Content-Length, and handles If-None-Match /
+// Range → 206 / 416 / 304. We deliberately do NOT set Content-Length ourselves
+// (it conflicts with 206). modtime is zero so ServeContent skips Last-Modified
+// and lets the ETag drive conditional requests.
+func serveBlob(w http.ResponseWriter, r *http.Request, mime, sha256, filename string, rc io.ReadSeeker) {
 	if mime == "" {
 		mime = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.Header().Set("ETag", fmt.Sprintf("%q", sha256))
 	// Quote filename for safety; this is plain ASCII when the upload came
 	// from the web upload form (which only sends hdr.Filename verbatim).
 	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", filename))
+	http.ServeContent(w, r, filename, time.Time{}, rc)
+}
+
+// writeBlobError maps service errors to the documented blob status codes,
+// fixing the old "everything is 403" behavior so the 403-vs-404 contract holds.
+// Mirrors the switch in ArtifactHandler.PatchExcluded. Order matters: a
+// not-found row must 404, not 403, so we never leak existence via the status.
+func writeBlobError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, service.ErrForbidden), errors.Is(err, service.ErrNotMember):
+		http.Error(w, err.Error(), http.StatusForbidden)
+	case strings.Contains(err.Error(), "not found"), errors.Is(err, pgx.ErrNoRows):
+		http.Error(w, err.Error(), http.StatusNotFound)
+	default:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
 }
