@@ -103,10 +103,46 @@ func (a *Artifact) Get(ctx context.Context, caller, artifactID uuid.UUID) (dbgen
 	return art, nil
 }
 
+// GetWithBlob is the user-scoped streaming counterpart to Get: it runs the
+// same any-member role check as Get, then opens the blob and returns a
+// seekable handle so the handler can serve it via http.ServeContent (Range /
+// conditional requests, gap-31). Returns "artifact not found" (→404) for
+// unknown IDs and ErrForbidden (→403) for non-members. Mirrors Asset.Get.
+//
+// `excluded` is NOT consulted: it only governs list visibility / daemon input
+// injection, not read access — a caller holding the id may always preview the
+// bytes (gap-31 decision point C).
+func (a *Artifact) GetWithBlob(ctx context.Context, caller, artifactID uuid.UUID) (dbgen.Artifact, io.ReadSeekCloser, error) {
+	art, err := a.q.GetArtifact(ctx, artifactID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dbgen.Artifact{}, nil, errors.New("artifact not found")
+		}
+		return dbgen.Artifact{}, nil, err
+	}
+	proj, err := a.q.GetProject(ctx, art.ProjectID)
+	if err != nil {
+		return dbgen.Artifact{}, nil, err
+	}
+	if _, err := a.q.GetMemberRole(ctx, dbgen.GetMemberRoleParams{
+		WorkspaceID: proj.WorkspaceID, UserID: caller,
+	}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dbgen.Artifact{}, nil, ErrForbidden
+		}
+		return dbgen.Artifact{}, nil, err
+	}
+	rc, err := a.bs.Get(ctx, art.BlobKey)
+	if err != nil {
+		return dbgen.Artifact{}, nil, err
+	}
+	return art, rc, nil
+}
+
 // GetForDaemon is the daemon-scoped counterpart to Get: no caller-role
 // check, but enforces that the artifact's project lives in the runtime's
 // workspace and returns a streaming blob handle. Mirrors Asset.GetForDaemon.
-func (a *Artifact) GetForDaemon(ctx context.Context, runtimeWorkspaceID, artifactID uuid.UUID) (dbgen.Artifact, io.ReadCloser, error) {
+func (a *Artifact) GetForDaemon(ctx context.Context, runtimeWorkspaceID, artifactID uuid.UUID) (dbgen.Artifact, io.ReadSeekCloser, error) {
 	art, err := a.q.GetArtifact(ctx, artifactID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

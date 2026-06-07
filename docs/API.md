@@ -581,6 +581,27 @@ PATCH /api/v1/artifacts/{artifact_id}
 
 被标 `excluded=true` 的 artifact 不会出现在 `GET /tasks/{task_id}/artifacts` 列表里；再 PATCH 回 `false` 即可恢复。
 
+### 读取 artifact / asset 原始字节 (blob, gap-31)
+
+```
+GET /api/v1/artifacts/{artifact_id}/blob
+GET /api/v1/assets/{asset_id}/blob
+```
+
+面向用户的原始字节端点，供前端内联预览图片 / PDF（`<img src>` / PDF.js）。两端点行为一致：
+
+- 鉴权：任意工作区成员（owner / editor / viewer 均可读）。
+- `200` → 完整字节流；`Content-Type` 取自行的 `mime_type`（空则 `application/octet-stream`），`Content-Disposition: inline; filename="…"`，`ETag: "<sha256>"`，`Accept-Ranges: bytes`。
+- `206` → 合法 `Range: bytes=<start>-<end>` 命中（由 `http.ServeContent` 产出 `Content-Range`）。
+- `304` → `If-None-Match` 命中 `ETag`。
+- `416` → `Range` 越界。
+- `400` → `artifact_id` / `asset_id` 非合法 uuid。
+- `401` → 无有效会话（`RequireSession` 拦截）。
+- `403` → 已登录但非该资源所属工作区成员。
+- `404` → 资源不存在（先查行，不存在直接 404，不泄露存在性）。
+
+被 `excluded=true` 标记的 artifact **仍可经 `/blob` 读取**（excluded 只控制列表可见性 / daemon 注入，不是访问控制）。asset 的旧下载路由 `GET /projects/{project_id}/assets/{asset_id}` 仍保留给 desktop 使用。
+
 ### 列出任务的 run 历史
 
 ```

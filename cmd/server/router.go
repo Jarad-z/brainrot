@@ -152,6 +152,14 @@ func newRouter(d Deps) *chi.Mux {
 			r.Post("/tasks/{task_id}/messages", mh.Append)
 			r.Get("/tasks/{task_id}/artifacts", gh.ListTaskArtifacts)
 			r.Patch("/artifacts/{artifact_id}", arth.PatchExcluded)
+			// gap-31 raw-byte endpoints: any workspace member can stream an
+			// artifact's / asset's bytes for inline preview (image/PDF). Served
+			// via http.ServeContent → Range + conditional requests. The asset
+			// blob reuses the existing Download handler (asset_id-only lookup);
+			// the legacy /projects/{pid}/assets/{aid} route above is kept for
+			// the desktop shell.
+			r.Get("/artifacts/{artifact_id}/blob", arth.Download)
+			r.Get("/assets/{asset_id}/blob", asth.Download)
 			r.Get("/tasks/{task_id}/runs", (&handler.RunsHandler{Svc: d.Run, Gap: gh}).List)
 			r.Get("/tasks/{task_id}/approvals", gh.ListTaskApprovals)
 			r.Post("/projects/{project_id}/assets", asth.Upload)
