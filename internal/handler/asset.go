@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -124,16 +126,60 @@ func (h *AssetHandler) DaemonDownload(w http.ResponseWriter, r *http.Request) {
 // Range → 206 / 416 / 304. We deliberately do NOT set Content-Length ourselves
 // (it conflicts with 206). modtime is zero so ServeContent skips Last-Modified
 // and lets the ETag drive conditional requests.
-func serveBlob(w http.ResponseWriter, r *http.Request, mime, sha256, filename string, rc io.ReadSeeker) {
-	if mime == "" {
-		mime = "application/octet-stream"
-	}
-	w.Header().Set("Content-Type", mime)
+func serveBlob(w http.ResponseWriter, r *http.Request, mimeType, sha256, filename string, rc io.ReadSeeker) {
+	w.Header().Set("Content-Type", resolveContentType(mimeType, filename))
 	w.Header().Set("ETag", fmt.Sprintf("%q", sha256))
 	// Quote filename for safety; this is plain ASCII when the upload came
 	// from the web upload form (which only sends hdr.Filename verbatim).
 	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", filename))
 	http.ServeContent(w, r, filename, time.Time{}, rc)
+}
+
+// resolveContentType picks the Content-Type to serve. Historically the daemon
+// uploaded every artifact as application/octet-stream (multipart.CreateFormFile
+// hardcodes it), so the stored mime_type is octet-stream for already-uploaded
+// media. Browsers won't render an <img>/<video> whose bytes arrive as
+// octet-stream, so when the stored type is empty or octet-stream we upgrade it
+// from the filename extension. A real, specific stored type is always honored.
+func resolveContentType(stored, filename string) string {
+	if stored != "" && stored != "application/octet-stream" {
+		return stored
+	}
+	if byExt := mediaTypeForExt(filename); byExt != "" {
+		return byExt
+	}
+	if stored != "" {
+		return stored
+	}
+	return "application/octet-stream"
+}
+
+// mediaTypeForExt returns a pinned media Content-Type for the extensions the
+// frontend previews inline, else the system registry, else "". Pinned first so
+// .mp4/.webp resolve on hosts whose mime registry lacks them.
+func mediaTypeForExt(filename string) string {
+	ext := strings.ToLower(filepath.Ext(filename))
+	switch ext {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	case ".avif":
+		return "image/avif"
+	case ".mp4":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".mov":
+		return "video/quicktime"
+	case ".m4v":
+		return "video/x-m4v"
+	}
+	return mime.TypeByExtension(ext)
 }
 
 // writeBlobError maps service errors to the documented blob status codes,
