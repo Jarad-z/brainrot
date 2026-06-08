@@ -406,9 +406,17 @@ func (s *Runtime) ClaimTasks(ctx context.Context, runtimeID uuid.UUID, max int32
 		if s.auth != nil && runtimeOwnerID != uuid.Nil {
 			exp := time.Now().Add(agentTokenTTL)
 			name := "agent-run-" + r.ID.String()[:8]
-			// runProjectID is nil for now: a later task wires the run's real
-			// project so the agent PAT is scoped. nil keeps behavior unchanged.
-			pat, perr := s.auth.CreatePAT(ctx, runtimeOwnerID, name, &exp, nil)
+			// Scope the per-run PAT to the run's project so the agent's
+			// `brainrot task create/dispatch` CLI calls cannot touch a different
+			// project (e.g. the source project a fork was cloned from). A nil
+			// scope (unresolved project) leaves the token unscoped — falling back
+			// to the prior workspace-RBAC-only behavior rather than blocking.
+			var runProjectID *uuid.UUID
+			if projectID != uuid.Nil {
+				pid := projectID
+				runProjectID = &pid
+			}
+			pat, perr := s.auth.CreatePAT(ctx, runtimeOwnerID, name, &exp, runProjectID)
 			if perr != nil {
 				log.Printf("runtime.ClaimTasks: mint PAT for run %s user %s: %v", r.ID, runtimeOwnerID, perr)
 			} else {
