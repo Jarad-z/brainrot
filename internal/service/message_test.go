@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/zhangtema/brainrot/internal/events"
+	"github.com/zhangtema/brainrot/internal/runscope"
 	"github.com/zhangtema/brainrot/internal/service"
 	"github.com/zhangtema/brainrot/internal/testdb"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
@@ -204,6 +205,60 @@ func TestAppendUser_UnboundAgentRejected(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, errors.Is(err, service.ErrAgentUnbound), "expected ErrAgentUnbound, got %v", err)
 	require.Empty(t, runs)
+}
+
+// TestAppendUser_RunScopedToOtherProjectCard_Rejected proves the second
+// cross-project leak vector is closed: a per-run agent PAT confined to project
+// pA cannot post a message / dispatch a run onto a card in a DIFFERENT project
+// pB, even though the caller has owner RBAC on pB's workspace. The mismatch must
+// reject with ErrProjectScopeViolation BEFORE the RBAC check and BEFORE any
+// enqueue (no mention needed). Maps to HTTP 403.
+func TestAppendUser_RunScopedToOtherProjectCard_Rejected(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	authS := service.NewAuth(pool, q)
+	wsS := service.NewWorkspace(pool, q)
+	agS := service.NewAgent(pool, q, wsS)
+	pjS := service.NewProject(pool, q, wsS)
+	tkS := service.NewTask(pool, q, wsS, pjS)
+	msgS := service.NewMessage(pool, q, wsS, agS)
+	ctx := context.Background()
+
+	owner, _ := authS.Register(ctx, uniqEmail("msg-scope-other"), "O", "pwpw1234")
+	w, _ := wsS.Create(ctx, owner.ID, "W", "wmsg-scope-other")
+	pA, _ := pjS.Create(ctx, owner.ID, w.ID, "PA", "") // the run's project
+	pB, _ := pjS.Create(ctx, owner.ID, w.ID, "PB", "") // foreign project
+	cardB, _ := tkS.Create(ctx, owner.ID, pB.ID, "TB", "", 0)
+
+	// Run is scoped to pA; targeting cardB (in pB) must reject.
+	scoped := runscope.WithProject(ctx, pA.ID)
+	_, _, err := msgS.AppendUser(scoped, owner.ID, cardB.ID, "go", nil)
+	require.ErrorIs(t, err, service.ErrProjectScopeViolation)
+}
+
+// TestAppendUser_RunScopedToSameProjectCard_Allowed proves the guard does NOT
+// fire when a per-run agent acts within its own project — posting to a sibling
+// card in the same project the run is scoped to is allowed.
+func TestAppendUser_RunScopedToSameProjectCard_Allowed(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	authS := service.NewAuth(pool, q)
+	wsS := service.NewWorkspace(pool, q)
+	agS := service.NewAgent(pool, q, wsS)
+	pjS := service.NewProject(pool, q, wsS)
+	tkS := service.NewTask(pool, q, wsS, pjS)
+	msgS := service.NewMessage(pool, q, wsS, agS)
+	ctx := context.Background()
+
+	owner, _ := authS.Register(ctx, uniqEmail("msg-scope-same"), "O", "pwpw1234")
+	w, _ := wsS.Create(ctx, owner.ID, "W", "wmsg-scope-same")
+	pA, _ := pjS.Create(ctx, owner.ID, w.ID, "PA", "") // the run's project
+	// sibling card in the SAME project the run is scoped to
+	cardA2, _ := tkS.Create(ctx, owner.ID, pA.ID, "TA2", "", 0)
+
+	scoped := runscope.WithProject(ctx, pA.ID)
+	_, _, err := msgS.AppendUser(scoped, owner.ID, cardA2.ID, "go", nil)
+	require.NoError(t, err)
 }
 
 func TestMessage_NoMentionsJustInserts(t *testing.T) {

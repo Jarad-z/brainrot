@@ -732,6 +732,17 @@ func (s *ProjectMarketplace) ForkTemplate(ctx context.Context, templateID, targe
 		return dbgen.Project{}, err
 	}
 
+	// Free-text id rewrites for cloned message prose. The remap helpers only
+	// touch structured fields, so the source project id can survive verbatim in a
+	// message's content.text (e.g. a manager agent's plan that hard-codes
+	// "--project <uuid>"). Rewrite source project id -> new fork's project id so
+	// the cloned history is honest (defense layer A). Built once, applied per
+	// cloned message below.
+	replacements := map[string]string{}
+	if tpl.SourceProjectID != nil {
+		replacements[tpl.SourceProjectID.String()] = newProj.ID.String()
+	}
+
 	// Clone agents. Seed the used-handle set from the target ws's existing agents
 	// so cloned handles never collide with what's already there.
 	used := map[string]bool{}
@@ -815,6 +826,7 @@ func (s *ProjectMarketplace) ForkTemplate(ctx context.Context, templateID, targe
 		runGroupToRun := map[string]uuid.UUID{}
 		for _, mm := range mc.Messages {
 			content := remapContentHandlesToIDs(mm.Content, handleToNewID)
+			content = sanitizeClonedText(content, replacements)
 			switch mm.Role {
 			case "user":
 				if _, err := qtx.InsertClonedUserMessage(ctx, dbgen.InsertClonedUserMessageParams{
@@ -1034,6 +1046,37 @@ func remapContentHandlesToIDs(content []byte, handleToID map[string]uuid.UUID) j
 		obj["payload"] = payload
 	}
 
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return json.RawMessage(content)
+	}
+	return json.RawMessage(out)
+}
+
+// sanitizeClonedText rewrites stale source-instance ids that survive verbatim
+// inside a cloned message's content.text. The remap helpers only touch the
+// structured mentions[]/payload fields, so a source project id written into a
+// message's prose (e.g. a manager agent's plan that hard-codes
+// "--project <uuid>") would otherwise clone unchanged and mislead the forked
+// agent. Replaces each key in `replacements` with its value inside the decoded
+// "text" field only. Best-effort: content that is not a JSON object, or has no
+// string "text", is returned unchanged.
+func sanitizeClonedText(content []byte, replacements map[string]string) json.RawMessage {
+	if len(replacements) == 0 {
+		return json.RawMessage(content)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(content, &obj); err != nil {
+		return json.RawMessage(content)
+	}
+	txt, ok := obj["text"].(string)
+	if !ok {
+		return json.RawMessage(content)
+	}
+	for from, to := range replacements {
+		txt = strings.ReplaceAll(txt, from, to)
+	}
+	obj["text"] = txt
 	out, err := json.Marshal(obj)
 	if err != nil {
 		return json.RawMessage(content)

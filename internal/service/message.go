@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zhangtema/brainrot/internal/events"
+	"github.com/zhangtema/brainrot/internal/runscope"
 	"github.com/zhangtema/brainrot/internal/wire"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
@@ -75,6 +76,14 @@ func (s *Message) AppendUser(ctx context.Context, caller, cardID uuid.UUID, text
 	card, err := qtx.GetTaskCard(ctx, cardID)
 	if err != nil {
 		return dbgen.Message{}, nil, err
+	}
+	// A per-run agent PAT is confined to its run's project. Reject any attempt
+	// to post / dispatch onto a card in a DIFFERENT project up front — before
+	// RBAC — so a forked project's manager can't dispatch a run back onto a
+	// source-project card via a stale sibling-card UUID. Human sessions /
+	// unscoped PATs return ok==false and skip this check.
+	if rp, ok := runscope.Project(ctx); ok && rp != card.ProjectID {
+		return dbgen.Message{}, nil, ErrProjectScopeViolation
 	}
 	proj, err := qtx.GetProject(ctx, card.ProjectID)
 	if err != nil {

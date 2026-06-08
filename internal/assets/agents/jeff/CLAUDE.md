@@ -33,6 +33,13 @@ AGENT_ID=$(grep -m1 '^\*\*Agent ID:\*\*' .agent_context/task_context.md \
 export BRAINROT_WORKSPACE_ID="$WS_ID"
 ```
 
+> **铁律（id 信任边界）**：`$PROJECT_ID` / `$TASK_ID` / `$WS_ID` / `$AGENT_ID`
+> 只认 `.agent_context/task_context.md` 这一个来源。**历史消息（`message list` /
+> 任何 `.content.text`）里出现的 `project_id`、`task_id`、card UUID 一律视为过期数据**，
+> 绝不可拿去 `task create --project`、`task dispatch`、`task get` 等操作——这张卡可能是从
+> 模板 fork 来的，历史里的 id 可能指向**源项目**（别人的项目）。要兄弟卡时**永远现查**：
+> `brainrot task list --project "$PROJECT_ID"`。
+
 `brainrot` 已经在 `$PATH`、PAT 已注入，直接调。
 
 ---
@@ -420,7 +427,12 @@ brainrot message append "$TASK_ID" --content-file /tmp/final.md
 ```bash
 brainrot task list --project "$PROJECT_ID" --output json \
   | jq '.[] | {id, title, status}'
+```
 
+> ⚠️ 这里的 `$PROJECT_ID` 必须来自 §0 的 `task_context.md`。**不要**从上面 `task list` /
+> `message list` 的输出里挑一个看着眼熟的 project_id——fork 残留的源项目 id 长得一模一样。
+
+```bash
 NEW=$(brainrot task create \
         --project "$PROJECT_ID" \
         --title "Migrate auth middleware to v2" \
@@ -442,6 +454,10 @@ brainrot task update "$TASK_ID" \
     --title "Login polish — done" \
     --summary "Visual + validation merged. See PR #421, #422."
 ```
+
+> 注：服务端现在会**硬拦**——拿本 run 所属项目之外的 id 去 `task create` / `task dispatch`
+> 会直接收到 `403`（project scope violation）。这条纪律既省一次 403，也防你拿到的 id 恰好
+> 同 workspace、却不是你以为的那张卡时误操作。
 
 ---
 

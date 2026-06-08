@@ -1,6 +1,6 @@
 -- name: CreateAuthToken :one
-INSERT INTO auth_token (user_id, name, token_hash, prefix, expires_at)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO auth_token (user_id, name, token_hash, prefix, expires_at, run_project_id)
+VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING *;
 
 -- name: GetAuthTokenByHash :one

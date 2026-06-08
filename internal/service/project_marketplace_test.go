@@ -875,3 +875,67 @@ func TestForkTemplate_RejectsForeignVersion(t *testing.T) {
 	_, err = fs.pm.ForkTemplate(ctx, tplAID, tgtWS.ID, tgtOwner, &vidB)
 	require.Error(t, err, "forking template A with template B's version id must fail")
 }
+
+// TestForkTemplate_StripsSourceProjectIdFromText proves defense layer "A": a
+// SOURCE project id written verbatim into a message's free text (content.text)
+// must be rewritten to the NEW fork's project id when cloned. The remap helpers
+// only touch structured mentions[]/payload fields, so without sanitizeClonedText
+// a forked manager agent could scrape the source project's UUID out of cloned
+// prose (e.g. a plan that hard-codes "--project <uuid>") and act on it.
+func TestForkTemplate_StripsSourceProjectIdFromText(t *testing.T) {
+	ctx := context.Background()
+	fs := newForkServices(t)
+
+	srcOwner := testdb.MakeUser(t, ctx, fs.pool, "fork-sani-src@x.com", "Src Owner")
+	srcWS, err := fs.wsS.Create(ctx, srcOwner, "Src WS", "fork-sani-src-ws")
+	require.NoError(t, err)
+	srcRuntime := testdb.MakeRuntime(t, ctx, fs.pool, srcWS.ID, srcOwner, "src-host")
+	_, err = fs.agS.Create(ctx, srcOwner, service.AgentInput{
+		WorkspaceID: srcWS.ID, RuntimeID: srcRuntime, Handle: "writer", Name: "Writer", Instructions: "w",
+	})
+	require.NoError(t, err)
+	srcProj, err := fs.pjS.Create(ctx, srcOwner, srcWS.ID, "Src Project", "src")
+	require.NoError(t, err)
+	srcCard, err := fs.tkS.Create(ctx, srcOwner, srcProj.ID, "Card", "s", 0)
+	require.NoError(t, err)
+
+	// Plant the SOURCE project id into a user message's text (simulating a Jeff
+	// plan that hard-codes "--project <src-uuid>").
+	planText := "plan: brainrot task create --project " + srcProj.ID.String() + " --title sub"
+	_, _, err = fs.msgS.AppendUser(ctx, srcOwner, srcCard.ID, planText, nil)
+	require.NoError(t, err)
+
+	tplID := fs.makePublicTemplate(t, ctx, srcProj.ID, srcOwner, "Sani Template")
+
+	tgtOwner := testdb.MakeUser(t, ctx, fs.pool, "fork-sani-tgt@x.com", "Tgt Owner")
+	tgtWS, err := fs.wsS.Create(ctx, tgtOwner, "Tgt WS", "fork-sani-tgt-ws")
+	require.NoError(t, err)
+	_ = testdb.MakeRuntime(t, ctx, fs.pool, tgtWS.ID, tgtOwner, "tgt-host")
+
+	newProj, err := fs.pm.ForkTemplate(ctx, tplID, tgtWS.ID, tgtOwner, nil)
+	require.NoError(t, err)
+
+	// Scan every cloned message's content.text across all forked cards — none may
+	// still contain the SOURCE project id.
+	cards, err := fs.q.ListTaskCardsForClone(ctx, newProj.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, cards)
+	foundSrc := false
+	foundNew := false
+	for _, c := range cards {
+		msgs, err := fs.q.ListMessagesByCard(ctx, c.ID)
+		require.NoError(t, err)
+		for _, m := range msgs {
+			if strings.Contains(string(m.Content), srcProj.ID.String()) {
+				foundSrc = true
+			}
+			if strings.Contains(string(m.Content), newProj.ID.String()) {
+				foundNew = true
+			}
+		}
+	}
+	require.False(t, foundSrc, "cloned message text still carries the source project id")
+	// The id was rewritten, not deleted: the new project id should appear in the
+	// cloned prose where the source id used to be.
+	require.True(t, foundNew, "source project id should be rewritten to the new project id")
+}

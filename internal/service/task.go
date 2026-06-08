@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zhangtema/brainrot/internal/events"
+	"github.com/zhangtema/brainrot/internal/runscope"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
 
@@ -30,6 +31,13 @@ func NewTask(pool *pgxpool.Pool, q *dbgen.Queries, ws *Workspace, proj *Project)
 func (s *Task) WithBus(bus *events.Bus) *Task { s.bus = bus; return s }
 
 func (s *Task) Create(ctx context.Context, caller, projectID uuid.UUID, title, summary string, sortOrder float64) (dbgen.TaskCard, error) {
+	// A per-run agent PAT is confined to its run's project. Reject any attempt
+	// to create a card in a DIFFERENT project up front — before RBAC — so a
+	// forked project's manager can't write cards back into the source project.
+	// Human sessions / unscoped PATs return ok==false and skip this check.
+	if rp, ok := runscope.Project(ctx); ok && rp != projectID {
+		return dbgen.TaskCard{}, ErrProjectScopeViolation
+	}
 	p, err := s.proj.Get(ctx, caller, projectID)
 	if err != nil {
 		return dbgen.TaskCard{}, err

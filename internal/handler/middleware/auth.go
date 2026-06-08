@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	authpkg "github.com/zhangtema/brainrot/internal/auth"
+	"github.com/zhangtema/brainrot/internal/runscope"
 	"github.com/zhangtema/brainrot/internal/service"
 )
 
@@ -61,6 +62,9 @@ func RequireSession(auth *service.Auth) func(http.Handler) http.Handler {
 			ctx = context.WithValue(ctx, userKey, u)
 			if viaPAT {
 				ctx = context.WithValue(ctx, authViaPATKey, true)
+				if u.RunProjectID != nil {
+					ctx = runscope.WithProject(ctx, *u.RunProjectID)
+				}
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

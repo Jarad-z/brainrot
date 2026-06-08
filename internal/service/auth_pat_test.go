@@ -34,7 +34,7 @@ func TestPAT_CreateListValidate(t *testing.T) {
 	svc, u, ctx := setupAuthAndUser(t)
 
 	// Mint a token.
-	res, err := svc.CreatePAT(ctx, u.ID, "laptop CLI", nil)
+	res, err := svc.CreatePAT(ctx, u.ID, "laptop CLI", nil, nil)
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(res.Token, authpkg.PATPrefix))
 	require.Equal(t, "laptop CLI", res.Name)
@@ -57,7 +57,7 @@ func TestPAT_CreateListValidate(t *testing.T) {
 func TestPAT_RevokedTokenRejected(t *testing.T) {
 	svc, u, ctx := setupAuthAndUser(t)
 
-	res, err := svc.CreatePAT(ctx, u.ID, "to revoke", nil)
+	res, err := svc.CreatePAT(ctx, u.ID, "to revoke", nil, nil)
 	require.NoError(t, err)
 
 	require.NoError(t, svc.RevokePAT(ctx, u.ID, res.ID))
@@ -73,7 +73,7 @@ func TestPAT_ExpiredTokenRejected(t *testing.T) {
 	// The service has no client-side validation that expires_at is in the
 	// future (handler enforces it). Insert one directly via service to
 	// confirm the DB query honours the expiry filter.
-	res, err := svc.CreatePAT(ctx, u.ID, "expired", &past)
+	res, err := svc.CreatePAT(ctx, u.ID, "expired", &past, nil)
 	require.NoError(t, err)
 
 	_, err = svc.ValidatePAT(ctx, res.Token)
@@ -86,7 +86,7 @@ func TestPAT_RevokeDoesNotLeakCrossUser(t *testing.T) {
 	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
 	u2, err := svc.Register(ctx, "other-"+suffix+"@example.com", "Other", "hunter2-long")
 	require.NoError(t, err)
-	res, err := svc.CreatePAT(ctx, u2.ID, "Bob's token", nil)
+	res, err := svc.CreatePAT(ctx, u2.ID, "Bob's token", nil, nil)
 	require.NoError(t, err)
 
 	// Alice tries to revoke Bob's token. The query is scoped by user_id, so
@@ -104,9 +104,9 @@ func TestPAT_RevokeDoesNotLeakCrossUser(t *testing.T) {
 func TestPAT_ListShowsRevokedRowsToo(t *testing.T) {
 	svc, u, ctx := setupAuthAndUser(t)
 
-	r1, err := svc.CreatePAT(ctx, u.ID, "active", nil)
+	r1, err := svc.CreatePAT(ctx, u.ID, "active", nil, nil)
 	require.NoError(t, err)
-	r2, err := svc.CreatePAT(ctx, u.ID, "to-be-revoked", nil)
+	r2, err := svc.CreatePAT(ctx, u.ID, "to-be-revoked", nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, svc.RevokePAT(ctx, u.ID, r2.ID))
 
@@ -133,7 +133,7 @@ func TestPAT_ListShowsRevokedRowsToo(t *testing.T) {
 func TestPAT_LastUsedAtUpdatesOnValidate(t *testing.T) {
 	svc, u, ctx := setupAuthAndUser(t)
 
-	res, err := svc.CreatePAT(ctx, u.ID, "track-last-used", nil)
+	res, err := svc.CreatePAT(ctx, u.ID, "track-last-used", nil, nil)
 	require.NoError(t, err)
 	require.Nil(t, res.LastUsedAt)
 
@@ -149,4 +149,44 @@ func TestPAT_LastUsedAtUpdatesOnValidate(t *testing.T) {
 		}
 		return rows[0].LastUsedAt != nil
 	}, 2*time.Second, 50*time.Millisecond, "last_used_at never populated")
+}
+
+// TestPAT_ScopedToProject_RoundTrips mints a per-run agent PAT scoped to a
+// project and confirms ValidatePAT carries the scope back onto the User. The
+// full service stack (workspace + project) is built here because the shared
+// setupAuthAndUser harness only registers a user, not a project.
+func TestPAT_ScopedToProject_RoundTrips(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	authS := service.NewAuth(pool, q)
+	wsS := service.NewWorkspace(pool, q)
+	pjS := service.NewProject(pool, q, wsS)
+	ctx := context.Background()
+
+	u, err := authS.Register(ctx, "scoped-"+strings.ReplaceAll(uuid.NewString(), "-", "")+"@x.com", "U", "hunter2-long")
+	require.NoError(t, err)
+	w, err := wsS.Create(ctx, u.ID, "W", "wt")
+	require.NoError(t, err)
+	p, err := pjS.Create(ctx, u.ID, w.ID, "P", "")
+	require.NoError(t, err)
+
+	res, err := authS.CreatePAT(ctx, u.ID, "agent-run-test", nil, &p.ID)
+	require.NoError(t, err)
+
+	got, err := authS.ValidatePAT(ctx, res.Token)
+	require.NoError(t, err)
+	require.NotNil(t, got.RunProjectID)
+	require.Equal(t, p.ID, *got.RunProjectID)
+}
+
+// TestPAT_Unscoped_HasNilProject confirms an unscoped (human/CLI) PAT — minted
+// with a nil runProjectID — validates with a nil RunProjectID, i.e. nil in ==
+// unchanged behavior out.
+func TestPAT_Unscoped_HasNilProject(t *testing.T) {
+	svc, u, ctx := setupAuthAndUser(t)
+	res, err := svc.CreatePAT(ctx, u.ID, "human-cli", nil, nil)
+	require.NoError(t, err)
+	got, err := svc.ValidatePAT(ctx, res.Token)
+	require.NoError(t, err)
+	require.Nil(t, got.RunProjectID)
 }
