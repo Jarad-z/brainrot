@@ -146,6 +146,7 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 
 	cmd := exec.CommandContext(ctx, c.BinaryPath, args...)
 	cmd.Dir = workdir
+	configureProcAttr(cmd) // own process group / job so we can kill the whole tree on cancel
 	// No HOME isolation: subprocess inherits operator env so ~/.claude
 	// auto-discovery, OAuth keychain reads, and globally installed plugins
 	// all work via their normal code paths. The OAuth-token bridge below
@@ -238,6 +239,29 @@ func (c *Backend) Execute(ctx context.Context, workdir string, task backend.Task
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+
+	// Kill the WHOLE agent process tree on cancel/return — not just claude.exe.
+	// exec.CommandContext's implicit cancel kills only the direct child; the
+	// agent's tool children (bash/node/ffmpeg/MCP servers) would survive with
+	// the workdir as CWD and keep the .brainrot_lock held, bricking the next run
+	// on this card with "workdir busy". configureProcAttr grouped them; the
+	// killer tears the group down.
+	killer := newProcessKiller()
+	if err := killer.assign(cmd); err != nil {
+		log.Printf("claude.Execute: assign process killer run=%s: %v", task.RunID, err)
+	}
+	killDone := make(chan struct{})
+	defer func() {
+		close(killDone)
+		killer.kill() // belt-and-suspenders sweep on every return path; idempotent
+	}()
+	go func() {
+		select {
+		case <-ctx.Done():
+			killer.kill() // prompt teardown the moment cancel happens
+		case <-killDone:
+		}
+	}()
 
 	c.mu.Lock()
 	c.stdin = stdin
