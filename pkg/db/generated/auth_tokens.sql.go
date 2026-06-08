@@ -13,17 +13,18 @@ import (
 )
 
 const createAuthToken = `-- name: CreateAuthToken :one
-INSERT INTO auth_token (user_id, name, token_hash, prefix, expires_at)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id, user_id, name, token_hash, prefix, expires_at, revoked_at, last_used_at, created_at
+INSERT INTO auth_token (user_id, name, token_hash, prefix, expires_at, run_project_id)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, user_id, name, token_hash, prefix, expires_at, revoked_at, last_used_at, created_at, run_project_id
 `
 
 type CreateAuthTokenParams struct {
-	UserID    uuid.UUID  `json:"user_id"`
-	Name      string     `json:"name"`
-	TokenHash string     `json:"token_hash"`
-	Prefix    string     `json:"prefix"`
-	ExpiresAt *time.Time `json:"expires_at"`
+	UserID       uuid.UUID  `json:"user_id"`
+	Name         string     `json:"name"`
+	TokenHash    string     `json:"token_hash"`
+	Prefix       string     `json:"prefix"`
+	ExpiresAt    *time.Time `json:"expires_at"`
+	RunProjectID *uuid.UUID `json:"run_project_id"`
 }
 
 func (q *Queries) CreateAuthToken(ctx context.Context, arg CreateAuthTokenParams) (AuthToken, error) {
@@ -33,6 +34,7 @@ func (q *Queries) CreateAuthToken(ctx context.Context, arg CreateAuthTokenParams
 		arg.TokenHash,
 		arg.Prefix,
 		arg.ExpiresAt,
+		arg.RunProjectID,
 	)
 	var i AuthToken
 	err := row.Scan(
@@ -45,12 +47,13 @@ func (q *Queries) CreateAuthToken(ctx context.Context, arg CreateAuthTokenParams
 		&i.RevokedAt,
 		&i.LastUsedAt,
 		&i.CreatedAt,
+		&i.RunProjectID,
 	)
 	return i, err
 }
 
 const getAuthTokenByHash = `-- name: GetAuthTokenByHash :one
-SELECT id, user_id, name, token_hash, prefix, expires_at, revoked_at, last_used_at, created_at
+SELECT id, user_id, name, token_hash, prefix, expires_at, revoked_at, last_used_at, created_at, run_project_id
 FROM auth_token
 WHERE token_hash = $1
   AND revoked_at IS NULL
@@ -70,6 +73,7 @@ func (q *Queries) GetAuthTokenByHash(ctx context.Context, tokenHash string) (Aut
 		&i.RevokedAt,
 		&i.LastUsedAt,
 		&i.CreatedAt,
+		&i.RunProjectID,
 	)
 	return i, err
 }
