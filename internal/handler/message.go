@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -43,7 +44,11 @@ func (h *MessageHandler) Append(w http.ResponseWriter, r *http.Request) {
 	caller := middleware.MustUserID(r.Context())
 	msg, runs, err := h.Svc.AppendUser(r.Context(), caller, cardID, req.Content.Text, req.Content.Mentions)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		code := http.StatusBadRequest
+		if errors.Is(err, service.ErrProjectScopeViolation) {
+			code = http.StatusForbidden
+		}
+		http.Error(w, err.Error(), code)
 		return
 	}
 	if h.OnWakeup != nil {
