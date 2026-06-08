@@ -32,7 +32,11 @@ func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
 	caller := middleware.MustUserID(r.Context())
 	tc, err := h.Svc.Create(r.Context(), caller, pid, req.Title, req.Summary, req.SortOrder)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		code := http.StatusBadRequest
+		if errors.Is(err, service.ErrProjectScopeViolation) {
+			code = http.StatusForbidden
+		}
+		http.Error(w, err.Error(), code)
 		return
 	}
 	writeJSON(w, http.StatusCreated, tc)

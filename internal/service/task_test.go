@@ -4,15 +4,23 @@ package service_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/zhangtema/brainrot/internal/events"
+	"github.com/zhangtema/brainrot/internal/runscope"
 	"github.com/zhangtema/brainrot/internal/service"
 	"github.com/zhangtema/brainrot/internal/testdb"
 	dbgen "github.com/zhangtema/brainrot/pkg/db/generated"
 )
+
+// uniqEmail returns a collision-free email for the shared testcontainer DB.
+func uniqEmail(prefix string) string {
+	return prefix + "-" + strings.ReplaceAll(uuid.NewString(), "-", "") + "@x.com"
+}
 
 func TestTask_CreateAndStatus(t *testing.T) {
 	pool := testdb.Start(t)
@@ -152,4 +160,66 @@ func TestTask_UpdateMeta(t *testing.T) {
 	// Stranger (not in workspace) also forbidden — different code path
 	// from viewer; goes through requireRole's "no role" branch.
 	require.ErrorIs(t, tkS.UpdateMeta(ctx, stranger.ID, tc.ID, strp("X"), nil), service.ErrForbidden)
+}
+
+// TestTaskCreate_RunScopedToOtherProject_Rejected proves a per-run agent PAT
+// confined to project pA cannot create a card in a DIFFERENT project pB, even
+// though the caller has owner RBAC on pB's workspace. Maps to HTTP 403.
+func TestTaskCreate_RunScopedToOtherProject_Rejected(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	authS := service.NewAuth(pool, q)
+	wsS := service.NewWorkspace(pool, q)
+	pjS := service.NewProject(pool, q, wsS)
+	tkS := service.NewTask(pool, q, wsS, pjS)
+	ctx := context.Background()
+
+	u, _ := authS.Register(ctx, uniqEmail("scope-other"), "U", "pwpw1234")
+	w, _ := wsS.Create(ctx, u.ID, "W", "wt-scope-other")
+	pA, _ := pjS.Create(ctx, u.ID, w.ID, "PA", "")
+	pB, _ := pjS.Create(ctx, u.ID, w.ID, "PB", "")
+
+	scoped := runscope.WithProject(ctx, pA.ID)
+	_, err := tkS.Create(scoped, u.ID, pB.ID, "t", "s", 0)
+	require.ErrorIs(t, err, service.ErrProjectScopeViolation)
+}
+
+// TestTaskCreate_RunScopedToSameProject_Allowed proves the guard does NOT fire
+// when a per-run agent acts within its own project.
+func TestTaskCreate_RunScopedToSameProject_Allowed(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	authS := service.NewAuth(pool, q)
+	wsS := service.NewWorkspace(pool, q)
+	pjS := service.NewProject(pool, q, wsS)
+	tkS := service.NewTask(pool, q, wsS, pjS)
+	ctx := context.Background()
+
+	u, _ := authS.Register(ctx, uniqEmail("scope-same"), "U", "pwpw1234")
+	w, _ := wsS.Create(ctx, u.ID, "W", "wt-scope-same")
+	pA, _ := pjS.Create(ctx, u.ID, w.ID, "PA", "")
+
+	scoped := runscope.WithProject(ctx, pA.ID)
+	_, err := tkS.Create(scoped, u.ID, pA.ID, "t", "s", 0)
+	require.NoError(t, err)
+}
+
+// TestTaskCreate_NoRunScope_Allowed proves a human session / unscoped PAT
+// (runscope.Project returns ok==false) behaves exactly as before — no check.
+func TestTaskCreate_NoRunScope_Allowed(t *testing.T) {
+	pool := testdb.Start(t)
+	q := dbgen.New(pool)
+	authS := service.NewAuth(pool, q)
+	wsS := service.NewWorkspace(pool, q)
+	pjS := service.NewProject(pool, q, wsS)
+	tkS := service.NewTask(pool, q, wsS, pjS)
+	ctx := context.Background()
+
+	u, _ := authS.Register(ctx, uniqEmail("scope-none"), "U", "pwpw1234")
+	w, _ := wsS.Create(ctx, u.ID, "W", "wt-scope-none")
+	pB, _ := pjS.Create(ctx, u.ID, w.ID, "PB", "")
+
+	// plain ctx — no runscope → human/unscoped, must succeed.
+	_, err := tkS.Create(ctx, u.ID, pB.ID, "t", "s", 0)
+	require.NoError(t, err)
 }
