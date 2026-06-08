@@ -406,7 +406,9 @@ func (s *Runtime) ClaimTasks(ctx context.Context, runtimeID uuid.UUID, max int32
 		if s.auth != nil && runtimeOwnerID != uuid.Nil {
 			exp := time.Now().Add(agentTokenTTL)
 			name := "agent-run-" + r.ID.String()[:8]
-			pat, perr := s.auth.CreatePAT(ctx, runtimeOwnerID, name, &exp)
+			// runProjectID is nil for now: a later task wires the run's real
+			// project so the agent PAT is scoped. nil keeps behavior unchanged.
+			pat, perr := s.auth.CreatePAT(ctx, runtimeOwnerID, name, &exp, nil)
 			if perr != nil {
 				log.Printf("runtime.ClaimTasks: mint PAT for run %s user %s: %v", r.ID, runtimeOwnerID, perr)
 			} else {

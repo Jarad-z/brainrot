@@ -28,6 +28,10 @@ type User struct {
 	ID    uuid.UUID `json:"id"`
 	Email string    `json:"email"`
 	Name  string    `json:"name"`
+	// RunProjectID is set ONLY when the request authenticated with a per-run
+	// agent PAT scoped to a project (see runtime.ClaimTasks). nil for human
+	// sessions and unscoped PATs. Carries the scope from auth → handlers.
+	RunProjectID *uuid.UUID `json:"-"`
 }
 
 type Auth struct {
@@ -122,19 +126,21 @@ type CreatePATResult struct {
 
 // CreatePAT mints a new Personal Access Token owned by userID. `name` is a
 // human label for listings ("laptop CLI", "ci runner"). `expiresAt` is
-// optional — nil means never. Returns the plaintext token in the result
-// exactly once.
-func (a *Auth) CreatePAT(ctx context.Context, userID uuid.UUID, name string, expiresAt *time.Time) (CreatePATResult, error) {
+// optional — nil means never. `runProjectID` is optional — non-nil scopes the
+// token to a single project (per-run agent PATs); nil mints an unscoped
+// human/CLI token. Returns the plaintext token in the result exactly once.
+func (a *Auth) CreatePAT(ctx context.Context, userID uuid.UUID, name string, expiresAt *time.Time, runProjectID *uuid.UUID) (CreatePATResult, error) {
 	token, hash, err := auth.GeneratePAT()
 	if err != nil {
 		return CreatePATResult{}, err
 	}
 	row, err := a.q.CreateAuthToken(ctx, dbgen.CreateAuthTokenParams{
-		UserID:    userID,
-		Name:      name,
-		TokenHash: hash,
-		Prefix:    auth.PATPublicIdent(token),
-		ExpiresAt: expiresAt,
+		UserID:       userID,
+		Name:         name,
+		TokenHash:    hash,
+		Prefix:       auth.PATPublicIdent(token),
+		ExpiresAt:    expiresAt,
+		RunProjectID: runProjectID,
 	})
 	if err != nil {
 		return CreatePATResult{}, err
@@ -222,5 +228,5 @@ func (a *Auth) ValidatePAT(ctx context.Context, token string) (User, error) {
 	go func() {
 		_ = a.q.TouchAuthTokenLastUsed(bgCtx, row.ID)
 	}()
-	return User{ID: u.ID, Email: u.Email, Name: u.Name}, nil
+	return User{ID: u.ID, Email: u.Email, Name: u.Name, RunProjectID: row.RunProjectID}, nil
 }

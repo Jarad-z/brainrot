@@ -52,7 +52,7 @@ func (h *AuthTokenHandler) Create(w http.ResponseWriter, r *http.Request) {
 		expPtr = &t
 	}
 	u, _ := middleware.UserFromCtx(r.Context())
-	res, err := h.Svc.CreatePAT(r.Context(), u.ID, req.Name, expPtr)
+	res, err := h.Svc.CreatePAT(r.Context(), u.ID, req.Name, expPtr, nil)
 	if err != nil {
 		http.Error(w, "could not create token", http.StatusInternalServerError)
 		return
