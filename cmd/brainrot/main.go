@@ -7,7 +7,7 @@
 // Two modes share one binary:
 //   - Human interactive: a developer types `brainrot task list ...`
 //   - Agent embedded:    a SKILL.md in a daemon-spawned `claude` workdir
-//                        shells out to `brainrot message append ...`
+//     shells out to `brainrot message append ...`
 //
 // Output mode auto-detects: tty → human table, otherwise → json.
 // Pass --output to override.

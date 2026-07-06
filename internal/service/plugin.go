@@ -16,14 +16,14 @@ import (
 )
 
 var (
-	ErrPluginNotFound        = errors.New("plugin: not found")
-	ErrPluginNameConflict    = errors.New("plugin: name already used in this workspace")
-	ErrPluginVersionConflict = errors.New("plugin: version already exists")
-	ErrPluginNotPublished    = errors.New("plugin: not published")
-	ErrPluginInstallNotFound = errors.New("plugin: install not found")
+	ErrPluginNotFound         = errors.New("plugin: not found")
+	ErrPluginNameConflict     = errors.New("plugin: name already used in this workspace")
+	ErrPluginVersionConflict  = errors.New("plugin: version already exists")
+	ErrPluginNotPublished     = errors.New("plugin: not published")
+	ErrPluginInstallNotFound  = errors.New("plugin: install not found")
 	ErrPluginAlreadyInstalled = errors.New("plugin: already installed in workspace")
-	ErrPluginNotInWorkspace  = errors.New("plugin: not installed in this workspace")
-	ErrPluginAttachConflict  = errors.New("plugin: agent and install must be in the same workspace")
+	ErrPluginNotInWorkspace   = errors.New("plugin: not installed in this workspace")
+	ErrPluginAttachConflict   = errors.New("plugin: agent and install must be in the same workspace")
 )
 
 const pluginBlobMime = "application/zip"
@@ -293,7 +293,7 @@ func (s *PluginService) GetPluginVersionBlob(ctx context.Context, verID uuid.UUI
 // the zip of a private plugin from another workspace.
 func (s *PluginService) GetPluginVersionBlobForRuntime(ctx context.Context, verID, runtimeID uuid.UUID) (io.ReadCloser, string, error) {
 	v, err := s.q.GetPluginVersionForRuntime(ctx, dbgen.GetPluginVersionForRuntimeParams{
-		ID: verID,
+		ID:   verID,
 		ID_2: runtimeID,
 	})
 	if err != nil {

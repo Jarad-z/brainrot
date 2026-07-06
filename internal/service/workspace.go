@@ -12,12 +12,12 @@ import (
 )
 
 var (
-	ErrForbidden     = errors.New("rbac: forbidden")
-	ErrNotMember     = errors.New("rbac: not a member of this workspace")
-	ErrInvalidArg    = errors.New("invalid argument")
-	ErrUserNotFound  = errors.New("user: not found")
-	ErrAlreadyMember        = errors.New("user is already a member of this workspace")
-	ErrLastOwner            = errors.New("workspace: cannot leave as last owner")
+	ErrForbidden             = errors.New("rbac: forbidden")
+	ErrNotMember             = errors.New("rbac: not a member of this workspace")
+	ErrInvalidArg            = errors.New("invalid argument")
+	ErrUserNotFound          = errors.New("user: not found")
+	ErrAlreadyMember         = errors.New("user is already a member of this workspace")
+	ErrLastOwner             = errors.New("workspace: cannot leave as last owner")
 	ErrInviteeBlockedInviter = errors.New("invitation: invitee has blocked inviter")
 	ErrInviteeAlreadyMember  = errors.New("invitation: invitee is already a member")
 	ErrInvitationNotFound    = errors.New("invitation: not found")

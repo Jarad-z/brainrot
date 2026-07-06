@@ -163,14 +163,6 @@ func toAgentView(a dbgen.Agent) AgentView {
 	return v
 }
 
-func toAgentViews(agents []dbgen.Agent) []AgentView {
-	out := make([]AgentView, 0, len(agents))
-	for _, a := range agents {
-		out = append(out, toAgentView(a))
-	}
-	return out
-}
-
 // toAgentRefView projects a service.AgentRef (own-or-installed) into the
 // wire view. wsID is the workspace this list is being viewed from — for
 // installs we rewrite WorkspaceID to wsID so the frontend can treat the

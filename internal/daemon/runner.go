@@ -75,26 +75,26 @@ func (d *Daemon) handleTask(parent context.Context, t protocol.ClaimedTask) {
 	cachedPlugins := d.reconcilePluginAttachments(ctx, t.Plugins)
 
 	bt := backend.Task{
-		RunID:        t.RunID.String(),
-		WorkspaceID:  t.WorkspaceID.String(),
-		TaskCardID:   t.TaskCardID.String(),
-		ProjectID:    t.ProjectID.String(),
-		AgentID:      t.AgentSnapshot.ID.String(),
-		AgentHandle:  t.AgentSnapshot.Handle,
-		AgentName:    t.AgentSnapshot.Name,
-		Instructions: t.AgentSnapshot.Instructions,
-		Model:        t.AgentSnapshot.Model,
-		CustomEnv:    t.AgentSnapshot.CustomEnv,
-		CustomArgs:   t.AgentSnapshot.CustomArgs,
-		MCPConfig:    t.AgentSnapshot.MCPConfig,
-		Skills:       toBackendSkills(t.AgentSnapshot.Skills),
-		Commands:     toBackendCommands(t.AgentSnapshot.Commands),
-		Subagents:    toBackendSubagents(t.AgentSnapshot.Subagents),
-		Hooks:        t.AgentSnapshot.Hooks,
-		PluginName:   t.AgentSnapshot.PluginName,
-		SessionID:    t.SessionID,
-		TriggerText:  t.TriggerText,
-		History:      toBackendHistory(t.History),
+		RunID:         t.RunID.String(),
+		WorkspaceID:   t.WorkspaceID.String(),
+		TaskCardID:    t.TaskCardID.String(),
+		ProjectID:     t.ProjectID.String(),
+		AgentID:       t.AgentSnapshot.ID.String(),
+		AgentHandle:   t.AgentSnapshot.Handle,
+		AgentName:     t.AgentSnapshot.Name,
+		Instructions:  t.AgentSnapshot.Instructions,
+		Model:         t.AgentSnapshot.Model,
+		CustomEnv:     t.AgentSnapshot.CustomEnv,
+		CustomArgs:    t.AgentSnapshot.CustomArgs,
+		MCPConfig:     t.AgentSnapshot.MCPConfig,
+		Skills:        toBackendSkills(t.AgentSnapshot.Skills),
+		Commands:      toBackendCommands(t.AgentSnapshot.Commands),
+		Subagents:     toBackendSubagents(t.AgentSnapshot.Subagents),
+		Hooks:         t.AgentSnapshot.Hooks,
+		PluginName:    t.AgentSnapshot.PluginName,
+		SessionID:     t.SessionID,
+		TriggerText:   t.TriggerText,
+		History:       toBackendHistory(t.History),
 		AssetsDir:     assetsDir,
 		ArtifactsDir:  artifactsDir,
 		Plugins:       cachedPlugins,
@@ -230,7 +230,6 @@ func toBackendSubagents(in []protocol.SubagentSpec) []backend.SubagentSpec {
 	}
 	return out
 }
-
 
 // toBackendHistory maps wire-format history messages to the backend's
 // history shape. The wire format carries an Author (display name) that

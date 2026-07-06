@@ -787,4 +787,3 @@ func readOAuthAccessToken(path string) (string, error) {
 	}
 	return creds.ClaudeAiOauth.AccessToken, nil
 }
-

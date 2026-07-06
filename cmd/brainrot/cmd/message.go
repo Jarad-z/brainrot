@@ -28,6 +28,7 @@ type messageView struct {
 // messageListResp covers both response shapes the server uses:
 //   - No params  → raw []Message
 //   - With limit → { messages, next_cursor }
+//
 // We try the cursored shape first, then fall back to the array form.
 type messageListResp struct {
 	Messages   []messageView `json:"messages"`
@@ -89,13 +90,13 @@ func printMessageTable(w *tabwriter.Writer, rows []messageView) {
 // Members get notified but don't get a run; agents get a run.
 
 var (
-	apContent       string
-	apContentFile   string
-	apContentStdin  bool
-	apMentionAgents []string
+	apContent        string
+	apContentFile    string
+	apContentStdin   bool
+	apMentionAgents  []string
 	apMentionMembers []string
-	apAttachments   []string
-	apParent        string
+	apAttachments    []string
+	apParent         string
 )
 
 var messageAppendCmd = &cobra.Command{

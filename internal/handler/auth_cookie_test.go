@@ -55,6 +55,7 @@ func TestLogout_CookieSecureFollowsConfig(t *testing.T) {
 		}
 		if got == nil {
 			t.Fatalf("Secure=%v: no %q cookie set", secure, middleware.SessionCookieName)
+			continue
 		}
 		if got.Secure != secure {
 			t.Fatalf("Secure=%v: cleared cookie.Secure=%v, want %v", secure, got.Secure, secure)

@@ -259,20 +259,20 @@ func (d *Daemon) fetchArtifact(ctx context.Context, ref protocol.ArtifactRef, ar
 	h := sha256.New()
 	if _, err := io.Copy(io.MultiWriter(tmp, h), rc); err != nil {
 		tmp.Close()
-		os.Remove(tmpName)
+		_ = os.Remove(tmpName)
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
+		_ = os.Remove(tmpName)
 		return err
 	}
 	got := hex.EncodeToString(h.Sum(nil))
 	if ref.Sha256 != "" && got != ref.Sha256 {
-		os.Remove(tmpName)
+		_ = os.Remove(tmpName)
 		return fmt.Errorf("sha256 mismatch (manifest=%s, got=%s)", ref.Sha256, got)
 	}
 	if err := os.Rename(tmpName, dst); err != nil {
-		os.Remove(tmpName)
+		_ = os.Remove(tmpName)
 		return err
 	}
 	_ = os.WriteFile(dst+".sha256", []byte(got), 0o644)

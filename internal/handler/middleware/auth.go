@@ -23,6 +23,7 @@ const SessionCookieName = "brainrot_session"
 // RequireSession returns a middleware that loads either:
 //   - a session token (cookie or Bearer header), or
 //   - a Personal Access Token (Bearer header, "brp_" prefix),
+//
 // resolves it to a User via the auth service, and injects it into ctx.
 // Responds 401 if absent or invalid.
 //

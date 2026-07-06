@@ -56,7 +56,7 @@ func (k *windowsKiller) assign(cmd *exec.Cmd) error {
 		_ = windows.CloseHandle(job)
 		return err
 	}
-	defer windows.CloseHandle(ph)
+	defer func() { _ = windows.CloseHandle(ph) }()
 	if err := windows.AssignProcessToJobObject(job, ph); err != nil {
 		_ = windows.CloseHandle(job)
 		return err

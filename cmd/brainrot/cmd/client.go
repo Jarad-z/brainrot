@@ -99,10 +99,14 @@ func (c *client) do(method, path string, body, out any) error {
 }
 
 // get / post / patch / del are sugar over do for the common verbs.
-func (c *client) get(path string, out any) error            { return c.do(http.MethodGet, path, nil, out) }
-func (c *client) post(path string, body, out any) error     { return c.do(http.MethodPost, path, body, out) }
-func (c *client) patch(path string, body, out any) error    { return c.do(http.MethodPatch, path, body, out) }
-func (c *client) del(path string) error                     { return c.do(http.MethodDelete, path, nil, nil) }
+func (c *client) get(path string, out any) error { return c.do(http.MethodGet, path, nil, out) }
+func (c *client) post(path string, body, out any) error {
+	return c.do(http.MethodPost, path, body, out)
+}
+func (c *client) patch(path string, body, out any) error {
+	return c.do(http.MethodPatch, path, body, out)
+}
+func (c *client) del(path string) error { return c.do(http.MethodDelete, path, nil, nil) }
 
 // postJSON is a one-shot POST used by the bootstrap flow (auth login),
 // which needs to run without the global authenticated client — instead it

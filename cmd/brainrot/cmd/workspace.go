@@ -20,11 +20,11 @@ type workspaceView struct {
 }
 
 type memberView struct {
-	UserID    string `json:"user_id"`
-	Name      string `json:"name,omitempty"`
-	Email     string `json:"email,omitempty"`
-	Role      string `json:"role"`
-	JoinedAt  string `json:"joined_at"`
+	UserID   string `json:"user_id"`
+	Name     string `json:"name,omitempty"`
+	Email    string `json:"email,omitempty"`
+	Role     string `json:"role"`
+	JoinedAt string `json:"joined_at"`
 }
 
 var workspaceCmd = &cobra.Command{

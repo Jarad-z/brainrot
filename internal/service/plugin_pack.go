@@ -139,7 +139,7 @@ func ValidatePluginZip(zipBytes []byte) (*PluginPack, error) {
 			return nil, fmt.Errorf("zip entry %q normalizes to empty", f.Name)
 		}
 		if strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") || clean == ".." {
-			return nil, fmt.Errorf("zip entry %q escapes plugin root via ..", f.Name)
+			return nil, fmt.Errorf("zip entry %q escapes plugin root via %q path segment", f.Name, "..")
 		}
 		entries[clean] = &entry{f: f, path: clean}
 	}

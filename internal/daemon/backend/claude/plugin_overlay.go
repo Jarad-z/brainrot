@@ -100,7 +100,7 @@ func overlayOnePluginIntoClaudeDir(claudeDir string, a backend.PluginAttachment,
 	if err != nil {
 		return fmt.Errorf("open zip: %w", err)
 	}
-	defer zr.Close()
+	defer func() { _ = zr.Close() }()
 
 	// Sort entries for deterministic conflict-resolution order within one plugin.
 	entries := make([]*zip.File, 0, len(zr.File))
@@ -129,7 +129,7 @@ func overlayOnePluginIntoClaudeDir(claudeDir string, a backend.PluginAttachment,
 		// Defense in depth: the service already rejected these but the
 		// daemon must not trust the zip on disk.
 		if strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") || clean == ".." {
-			return fmt.Errorf("zip entry %q escapes root via ..", f.Name)
+			return fmt.Errorf("zip entry %q escapes root via %q path segment", f.Name, "..")
 		}
 		top, rest, hasSlash := strings.Cut(clean, "/")
 		if !hasSlash {

@@ -31,13 +31,13 @@ func minimalManifest(name, version string) string {
 
 func TestValidatePluginZip_HappyPath(t *testing.T) {
 	b := makeZip(t, map[string]string{
-		"plugin.json":             minimalManifest("hello-world", "0.1.0"),
-		"README.md":               "# hello\nworld\n",
-		"skills/dispatch/SKILL.md": "---\nname: dispatch\ndescription: dispatch to agents\n---\n# body\n",
+		"plugin.json":                    minimalManifest("hello-world", "0.1.0"),
+		"README.md":                      "# hello\nworld\n",
+		"skills/dispatch/SKILL.md":       "---\nname: dispatch\ndescription: dispatch to agents\n---\n# body\n",
 		"skills/dispatch/scripts/run.sh": "#!/usr/bin/env bash\necho hi\n",
-		"commands/say-hi.md":      "say hi command",
-		"agents/reviewer.md":      "reviewer sub-agent",
-		"hooks/hooks.json":        `{"UserPromptSubmit":[]}`,
+		"commands/say-hi.md":             "say hi command",
+		"agents/reviewer.md":             "reviewer sub-agent",
+		"hooks/hooks.json":               `{"UserPromptSubmit":[]}`,
 	})
 	p, err := ValidatePluginZip(b)
 	require.NoError(t, err)
@@ -79,8 +79,8 @@ func TestValidatePluginZip_BadVersion(t *testing.T) {
 
 func TestValidatePluginZip_RejectsPathTraversal(t *testing.T) {
 	b := makeZip(t, map[string]string{
-		"plugin.json":      minimalManifest("ok", "0.1.0"),
-		"../escape.txt":    "haxx",
+		"plugin.json":   minimalManifest("ok", "0.1.0"),
+		"../escape.txt": "haxx",
 	})
 	_, err := ValidatePluginZip(b)
 	require.Error(t, err)
@@ -89,8 +89,8 @@ func TestValidatePluginZip_RejectsPathTraversal(t *testing.T) {
 
 func TestValidatePluginZip_RejectsAbsolutePath(t *testing.T) {
 	b := makeZip(t, map[string]string{
-		"plugin.json":  minimalManifest("ok", "0.1.0"),
-		"/etc/passwd":  "haxx",
+		"plugin.json": minimalManifest("ok", "0.1.0"),
+		"/etc/passwd": "haxx",
 	})
 	_, err := ValidatePluginZip(b)
 	require.Error(t, err)
@@ -98,8 +98,8 @@ func TestValidatePluginZip_RejectsAbsolutePath(t *testing.T) {
 
 func TestValidatePluginZip_RejectsBackslash(t *testing.T) {
 	b := makeZip(t, map[string]string{
-		"plugin.json":          minimalManifest("ok", "0.1.0"),
-		"skills\\x\\SKILL.md":  "no backslashes please",
+		"plugin.json":         minimalManifest("ok", "0.1.0"),
+		"skills\\x\\SKILL.md": "no backslashes please",
 	})
 	_, err := ValidatePluginZip(b)
 	require.Error(t, err)
@@ -128,8 +128,8 @@ func TestValidatePluginZip_RejectsLooseTopFile(t *testing.T) {
 
 func TestValidatePluginZip_SkillsMustBeDirectories(t *testing.T) {
 	b := makeZip(t, map[string]string{
-		"plugin.json":    minimalManifest("ok", "0.1.0"),
-		"skills/loose":   "not in a folder",
+		"plugin.json":  minimalManifest("ok", "0.1.0"),
+		"skills/loose": "not in a folder",
 	})
 	_, err := ValidatePluginZip(b)
 	require.Error(t, err)
@@ -138,8 +138,8 @@ func TestValidatePluginZip_SkillsMustBeDirectories(t *testing.T) {
 
 func TestValidatePluginZip_RejectsBadSkillName(t *testing.T) {
 	b := makeZip(t, map[string]string{
-		"plugin.json":             minimalManifest("ok", "0.1.0"),
-		"skills/UPPER/SKILL.md":   "no upper",
+		"plugin.json":           minimalManifest("ok", "0.1.0"),
+		"skills/UPPER/SKILL.md": "no upper",
 	})
 	_, err := ValidatePluginZip(b)
 	require.Error(t, err)
@@ -148,7 +148,7 @@ func TestValidatePluginZip_RejectsBadSkillName(t *testing.T) {
 
 func TestValidatePluginZip_DuplicateCommandCaseInsensitive(t *testing.T) {
 	b := makeZip(t, map[string]string{
-		"plugin.json":  minimalManifest("ok", "0.1.0"),
+		"plugin.json":     minimalManifest("ok", "0.1.0"),
 		"commands/foo.md": "a",
 		"commands/Foo.md": "b", // would fail name regex (upper) before dup-check
 	})
@@ -159,7 +159,7 @@ func TestValidatePluginZip_DuplicateCommandCaseInsensitive(t *testing.T) {
 
 func TestValidatePluginZip_HooksMustBeObject(t *testing.T) {
 	b := makeZip(t, map[string]string{
-		"plugin.json":     minimalManifest("ok", "0.1.0"),
+		"plugin.json":      minimalManifest("ok", "0.1.0"),
 		"hooks/hooks.json": `["not", "an", "object"]`,
 	})
 	_, err := ValidatePluginZip(b)
@@ -194,8 +194,8 @@ func TestValidatePluginZip_ZipTooBig(t *testing.T) {
 
 func TestValidatePluginZip_SkillSKILLmdTooBig(t *testing.T) {
 	b := makeZip(t, map[string]string{
-		"plugin.json":          minimalManifest("ok", "0.1.0"),
-		"skills/x/SKILL.md":    strings.Repeat("a", pluginSkillContentMaxByte+1),
+		"plugin.json":       minimalManifest("ok", "0.1.0"),
+		"skills/x/SKILL.md": strings.Repeat("a", pluginSkillContentMaxByte+1),
 	})
 	_, err := ValidatePluginZip(b)
 	require.Error(t, err)
@@ -204,8 +204,8 @@ func TestValidatePluginZip_SkillSKILLmdTooBig(t *testing.T) {
 
 func TestValidatePluginZip_ReservedSkillName(t *testing.T) {
 	b := makeZip(t, map[string]string{
-		"plugin.json":          minimalManifest("ok", "0.1.0"),
-		"skills/con/SKILL.md":  "windows reserved",
+		"plugin.json":         minimalManifest("ok", "0.1.0"),
+		"skills/con/SKILL.md": "windows reserved",
 	})
 	_, err := ValidatePluginZip(b)
 	require.Error(t, err)

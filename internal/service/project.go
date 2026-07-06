@@ -63,15 +63,15 @@ func (s *Project) Create(ctx context.Context, caller, wsID uuid.UUID, name, desc
 		// Jeff is the everyone-gets-one default agent; pin it to Opus 4.7 (the
 		// full CLI model id, matching the convention in API.md / seed_qa.sql).
 		// The daemon passes this verbatim as `claude --model claude-opus-4-7`.
-		Model:        pgtype.Text{String: "claude-opus-4-7", Valid: true},
-		CustomEnv:    []byte("{}"),
-		CustomArgs:   []byte("[]"),
-		McpConfig:    []byte("{}"),
-		Skills:       []byte("[]"),
-		PluginName:   pgtype.Text{},
-		Commands:     []byte("[]"),
-		Subagents:    []byte("[]"),
-		Hooks:        []byte("{}"),
+		Model:      pgtype.Text{String: "claude-opus-4-7", Valid: true},
+		CustomEnv:  []byte("{}"),
+		CustomArgs: []byte("[]"),
+		McpConfig:  []byte("{}"),
+		Skills:     []byte("[]"),
+		PluginName: pgtype.Text{},
+		Commands:   []byte("[]"),
+		Subagents:  []byte("[]"),
+		Hooks:      []byte("{}"),
 	})
 	if err != nil {
 		return dbgen.Project{}, err

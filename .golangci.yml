@@ -19,6 +19,11 @@ linters:
       # io.Closer.Close at end-of-read has no meaningful handling, and
       # sql/pgx Tx.Rollback after a successful Commit always returns
       # "already committed" — that's the whole point of the defer pattern.
+      #
+      # fmt.Fprint* here always target an in-memory *tabwriter.Writer in the
+      # brainrot CLI's emit() render callbacks; the only write that can fail is
+      # the final Flush() to stdout, which the caller does check. Prefixing every
+      # table row with `_, _ =` adds noise without catching a real error.
       exclude-functions:
         - (io.Closer).Close
         - (*os.File).Close
@@ -26,6 +31,9 @@ linters:
         - (*mime/multipart.Writer).Close
         - (*github.com/gorilla/websocket.Conn).Close
         - (github.com/jackc/pgx/v5.Tx).Rollback
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
   exclusions:
     rules:
       - path: _test\.go

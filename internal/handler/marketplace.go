@@ -19,13 +19,14 @@ import (
 )
 
 // MarketplaceHandler exposes 7 endpoints (wired in Task 7's router.go):
-//   PATCH  /api/v1/agents/{agent_id}/publish
-//   PATCH  /api/v1/agents/{agent_id}/unpublish
-//   GET    /api/v1/marketplace/agents
-//   GET    /api/v1/marketplace/agents/{agent_id}
-//   POST   /api/v1/workspaces/{ws_id}/agent-installs
-//   GET    /api/v1/workspaces/{ws_id}/agent-installs
-//   DELETE /api/v1/workspaces/{ws_id}/agent-installs/{install_id}
+//
+//	PATCH  /api/v1/agents/{agent_id}/publish
+//	PATCH  /api/v1/agents/{agent_id}/unpublish
+//	GET    /api/v1/marketplace/agents
+//	GET    /api/v1/marketplace/agents/{agent_id}
+//	POST   /api/v1/workspaces/{ws_id}/agent-installs
+//	GET    /api/v1/workspaces/{ws_id}/agent-installs
+//	DELETE /api/v1/workspaces/{ws_id}/agent-installs/{install_id}
 type MarketplaceHandler struct {
 	Svc *service.Marketplace
 }

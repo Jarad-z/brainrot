@@ -392,7 +392,7 @@ func (s *ProjectMarketplace) buildManifest(ctx context.Context, projectID uuid.U
 	// Agent discovery is shared across all cards: an agent mentioned in one
 	// card needs only one ManifestAgent entry for the whole template.
 	agentIDToHandle := map[string]string{} // id.String() -> handle
-	addedAgent := map[string]bool{}         // id.String() -> already appended
+	addedAgent := map[string]bool{}        // id.String() -> already appended
 
 	for _, card := range cards {
 		msgs, err := s.q.ListMessagesByCard(ctx, card.ID)
